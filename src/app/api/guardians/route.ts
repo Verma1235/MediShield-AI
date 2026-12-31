@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizePatient, isUuid, jsonError } from "@/lib/access";
-import { cleanString, readBody, route } from "@/lib/api";
+import { cleanString, getAppBaseUrl, readBody, route } from "@/lib/api";
 import { aadhaarLast4, hashAadhaar, normalizeAadhaar } from "@/lib/crypto";
 import { normalizeEmail, normalizePhone } from "@/lib/guardian";
 import { notifyGuardianLinked } from "@/lib/notifications";
@@ -116,7 +116,7 @@ export const POST = route(async (request) => {
   const guardian = inserted as unknown as PatientGuardian;
 
   // Send welcome notification (non-blocking error handling inside)
-  await notifyGuardianLinked(guardian, auth.patient);
+  await notifyGuardianLinked(guardian, auth.patient, getAppBaseUrl(request));
 
   return NextResponse.json({ guardian }, { status: 201 });
 });

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { authorizePatient, jsonError } from "@/lib/access";
-import { readBody, route } from "@/lib/api";
+import { getAppBaseUrl, readBody, route } from "@/lib/api";
 import { dispatchDueMedicationReminders } from "@/lib/notifications";
 
 function hasValidCronSecret(request: Request): boolean {
@@ -31,7 +31,7 @@ export const GET = route(async (request) => {
   const windowMinutes =
     Number.isFinite(windowParam) && windowParam >= 1 && windowParam <= 180 ? windowParam : 15;
 
-  const summary = await dispatchDueMedicationReminders({ windowMinutes });
+  const summary = await dispatchDueMedicationReminders({ windowMinutes, baseUrl: getAppBaseUrl(request) });
   return NextResponse.json(summary);
 });
 
@@ -47,7 +47,7 @@ export const POST = route(async (request) => {
     const windowParam = Number(body.window_minutes ?? 15);
     const windowMinutes =
       Number.isFinite(windowParam) && windowParam >= 1 && windowParam <= 180 ? windowParam : 15;
-    const summary = await dispatchDueMedicationReminders({ windowMinutes });
+    const summary = await dispatchDueMedicationReminders({ windowMinutes, baseUrl: getAppBaseUrl(request) });
     return NextResponse.json(summary);
   }
 
@@ -63,6 +63,7 @@ export const POST = route(async (request) => {
     patientId: auth.patient.id,
     windowMinutes,
     forceCurrentSlot: body.force === true,
+    baseUrl: getAppBaseUrl(request),
   });
 
   return NextResponse.json(summary);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizePatient } from "@/lib/access";
-import { cleanString, readBody, route } from "@/lib/api";
+import { cleanString, getAppBaseUrl, readBody, route } from "@/lib/api";
 import { generateReferralToken } from "@/lib/crypto";
 import { createServiceClient } from "@/lib/supabase/server";
 
@@ -19,8 +19,7 @@ export const POST = route(async (request) => {
   });
   if (error) throw new Error(error.message);
 
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "");
-  const baseUrl = configured || new URL(request.url).origin;
+  const baseUrl = getAppBaseUrl(request);
 
   return NextResponse.json({ token, referral_url: `${baseUrl}/referral/${token}` }, { status: 201 });
 });

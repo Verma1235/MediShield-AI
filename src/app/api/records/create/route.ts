@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizePatient, jsonError } from "@/lib/access";
-import { cleanString, readBody, route } from "@/lib/api";
+import { cleanString, getAppBaseUrl, readBody, route } from "@/lib/api";
 import { embedText } from "@/lib/gemini";
 import { extractBiomedicalNer } from "@/lib/ml";
 import { notifyGuardiansOfRecord } from "@/lib/notifications";
@@ -93,7 +93,11 @@ export const POST = route(async (request) => {
   }
 
   // 3. Notify mapped guardians (non-blocking) when a medicine or injection is administered.
-  const guardianNotificationsSent = await notifyGuardiansOfRecord(record, auth.patient);
+  const guardianNotificationsSent = await notifyGuardiansOfRecord(
+    record,
+    auth.patient,
+    getAppBaseUrl(request)
+  );
 
   return NextResponse.json(
     { record, embedded, warning, guardian_notifications_sent: guardianNotificationsSent },

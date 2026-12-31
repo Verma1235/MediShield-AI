@@ -1,5 +1,6 @@
 import "server-only";
 import { createHmac } from "crypto";
+import { getAppBaseUrl } from "@/lib/api";
 import { formatTimestamp } from "@/lib/format";
 import { getIstNow, isTimeSlotDue } from "@/lib/guardian";
 import { createServiceClient } from "@/lib/supabase/server";
@@ -25,6 +26,7 @@ interface DeliveryPayload {
   title: string;
   message: string;
   sent_at: string;
+  base_url?: string;
 }
 
 interface DeliveryOutcome {
@@ -76,8 +78,8 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function buildPortalUrl(uhid: string): string {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "") || "";
+function buildPortalUrl(uhid: string, baseUrl?: string): string {
+  const appUrl = (baseUrl || getAppBaseUrl()).trim().replace(/\/+$/, "");
   if (!appUrl) return "";
   return `${appUrl}/guardian?uhid=${encodeURIComponent(uhid)}`;
 }
@@ -94,7 +96,7 @@ function buildEmailHtml(payload: DeliveryPayload): string {
       ? "DOSE ADMINISTERED"
       : "GUARDIAN CONNECTED";
 
-  const portalLink = buildPortalUrl(payload.patient_uhid);
+  const portalLink = buildPortalUrl(payload.patient_uhid, payload.base_url);
 
   return `<!DOCTYPE html>
 <html>
@@ -198,7 +200,7 @@ async function deliverExternal(
       };
     }
 
-    const portalLink = buildPortalUrl(payload.patient_uhid);
+    const portalLink = buildPortalUrl(payload.patient_uhid, payload.base_url);
     const html = buildEmailHtml(payload);
     const text = [
       payload.title,
@@ -325,7 +327,7 @@ async function deliverExternal(
     const templateName = process.env.META_WA_TEMPLATE_NAME?.trim() || "";
     const templateLang = process.env.META_WA_TEMPLATE_LANG?.trim() || "en_US";
     const apiVersion = process.env.META_WA_API_VERSION?.trim() || "v21.0";
-    const portalUrl = buildPortalUrl(payload.patient_uhid);
+    const portalUrl = buildPortalUrl(payload.patient_uhid, payload.base_url);
 
     const requestBody: Record<string, unknown> = {
       messaging_product: "whatsapp",
@@ -582,7 +584,8 @@ function buildRecordDoseMessage(record: ClinicalRecord, patient: Patient): {
  */
 export async function notifyGuardiansOfRecord(
   record: ClinicalRecord,
-  patient: Pick<Patient, "id" | "uhid" | "full_name"> & Partial<Patient>
+  patient: Pick<Patient, "id" | "uhid" | "full_name"> & Partial<Patient>,
+  baseUrl?: string
 ): Promise<number> {
   if (record.category !== "injection" && record.category !== "medicine") return 0;
 
@@ -614,6 +617,7 @@ export async function notifyGuardiansOfRecord(
         title,
         message,
         sent_at: nowIso,
+        base_url: baseUrl,
       });
 
       const { error: insertErr } = await db.from("guardian_notifications").insert({
@@ -645,7 +649,8 @@ export async function notifyGuardiansOfRecord(
 /** Sends a welcome confirmation when a guardian is newly mapped to a patient. */
 export async function notifyGuardianLinked(
   guardian: PatientGuardian,
-  patient: Pick<Patient, "id" | "uhid" | "full_name">
+  patient: Pick<Patient, "id" | "uhid" | "full_name">,
+  baseUrl?: string
 ): Promise<void> {
   try {
     const db = createServiceClient();
@@ -665,6 +670,7 @@ export async function notifyGuardianLinked(
       title,
       message,
       sent_at: nowIso,
+      base_url: baseUrl,
     });
 
     const { error: insertErr } = await db.from("guardian_notifications").insert({
@@ -691,6 +697,7 @@ export async function sendTestGuardianNotification(options: {
   guardian: PatientGuardian;
   patient: Pick<Patient, "id" | "uhid" | "full_name">;
   channel?: NotificationChannel;
+  baseUrl?: string;
 }): Promise<{
   channel: NotificationChannel;
   status: "sent" | "failed";
@@ -714,6 +721,7 @@ export async function sendTestGuardianNotification(options: {
     title,
     message,
     sent_at: nowIso,
+    base_url: options.baseUrl,
   });
 
   const { error: insertErr } = await createServiceClient().from("guardian_notifications").insert({
@@ -758,6 +766,7 @@ export async function dispatchDueMedicationReminders(options?: {
   now?: Date;
   /** When true (hospital manual test button), forces notification for all active schedules using current IST time slot. */
   forceCurrentSlot?: boolean;
+  baseUrl?: string;
 }): Promise<ReminderDispatchSummary> {
   const now = options?.now ?? new Date();
   const windowMinutes = options?.windowMinutes ?? 15;
@@ -868,6 +877,7 @@ export async function dispatchDueMedicationReminders(options?: {
           title,
           message,
           sent_at: nowIso,
+          base_url: options?.baseUrl,
         });
 
         const { error: insertErr } = await db.from("guardian_notifications").insert({

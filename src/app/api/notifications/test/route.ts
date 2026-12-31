@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizePatient, isUuid, jsonError } from "@/lib/access";
-import { readBody, route } from "@/lib/api";
+import { getAppBaseUrl, readBody, route } from "@/lib/api";
 import { getHospitalSession } from "@/lib/auth";
 import {
   getNotificationProviderStatus,
@@ -64,6 +64,7 @@ export const POST = route(async (request) => {
     guardian: guardianRow as unknown as PatientGuardian,
     patient: auth.patient,
     channel,
+    baseUrl: getAppBaseUrl(request),
   });
 
   return NextResponse.json(outcome, {
