@@ -1,0 +1,25 @@
+name: Medication Reminder Automation
+
+on:
+  schedule:
+    # Runs every 10 minutes to dispatch due IST medication reminders
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  dispatch-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger MediShield reminder endpoint
+        env:
+          APP_URL: ${{ secrets.MEDISHIELD_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "MEDISHIELD_APP_URL or CRON_SECRET GitHub secret is not set yet. Skipping."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error \
+            -X GET "${APP_URL%/}/api/cron/medication-reminders?window_minutes=15" \
+            -H "Authorization: Bearer ${CRON_SECRET}"
+          echo ""

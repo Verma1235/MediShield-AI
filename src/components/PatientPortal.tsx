@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import ClinicalRagChatbot from "@/components/ClinicalRagChatbot";
 import FeedRecordForm from "@/components/FeedRecordForm";
+import GuardianNotificationsPanel from "@/components/GuardianNotificationsPanel";
 import ReferralQrModal from "@/components/ReferralQrModal";
 import SectionedRecordsView from "@/components/SectionedRecordsView";
 import WristbandQrCard from "@/components/WristbandQrCard";
@@ -115,6 +116,14 @@ export default function PatientPortal({ patient, initialRecords, mode, referral 
 
           {isHospital && (
             <FeedRecordForm patientId={patient.id} onSaved={(record) => setRecords((list) => [record, ...list])} />
+          )}
+
+          {isHospital && (
+            <GuardianNotificationsPanel
+              patientId={patient.id}
+              patientUhid={patient.uhid}
+              recordCount={records.length}
+            />
           )}
 
           <SectionedRecordsView records={records} />

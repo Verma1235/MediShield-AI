@@ -3,6 +3,7 @@ import { authorizePatient, jsonError } from "@/lib/access";
 import { cleanString, readBody, route } from "@/lib/api";
 import { embedText } from "@/lib/gemini";
 import { extractBiomedicalNer } from "@/lib/ml";
+import { notifyGuardiansOfRecord } from "@/lib/notifications";
 import { buildEmbeddingContent, parseRecordInput, parseSeverity } from "@/lib/records";
 import { createServiceClient } from "@/lib/supabase/server";
 import type { ClinicalRecord } from "@/lib/types";
@@ -91,5 +92,11 @@ export const POST = route(async (request) => {
     console.error("[records/create] embedding failed for record", record.id, err);
   }
 
-  return NextResponse.json({ record, embedded, warning }, { status: 201 });
+  // 3. Notify mapped guardians (non-blocking) when a medicine or injection is administered.
+  const guardianNotificationsSent = await notifyGuardiansOfRecord(record, auth.patient);
+
+  return NextResponse.json(
+    { record, embedded, warning, guardian_notifications_sent: guardianNotificationsSent },
+    { status: 201 }
+  );
 });

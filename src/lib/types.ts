@@ -116,3 +116,81 @@ export const CATEGORY_LABELS: Record<Category, string> = {
   diet: "Diet / Meal",
   note: "Ward Note",
 };
+
+// ---------------------------------------------------------------------------
+// Guardians, Medication Schedules & Notifications
+// ---------------------------------------------------------------------------
+
+export const NOTIFICATION_CHANNELS = ["in_app", "sms", "whatsapp", "email", "webhook"] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+export const NOTIFICATION_EVENTS = [
+  "dose_given",
+  "dose_due",
+  "dose_alert",
+  "guardian_linked",
+] as const;
+export type NotificationEventType = (typeof NOTIFICATION_EVENTS)[number];
+
+export const NOTIFICATION_STATUSES = ["queued", "sent", "failed", "read"] as const;
+export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
+
+export const GUARDIAN_COLUMNS =
+  "id, patient_id, full_name, relationship, phone_number, email, aadhaar_last4, notify_on_dose_given, notify_on_dose_due, preferred_channel, is_primary, is_active, created_by_hospital_id, created_at";
+
+/** Guardian as exposed to the UI. aadhaar_hash never leaves the server. */
+export interface PatientGuardian {
+  id: string;
+  patient_id: string;
+  full_name: string;
+  relationship: string;
+  phone_number: string;
+  email: string | null;
+  aadhaar_last4: string | null;
+  notify_on_dose_given: boolean;
+  notify_on_dose_due: boolean;
+  preferred_channel: NotificationChannel;
+  is_primary: boolean;
+  is_active: boolean;
+  created_by_hospital_id: string | null;
+  created_at: string;
+}
+
+export interface MedicationSchedule {
+  id: string;
+  patient_id: string;
+  hospital_id: string | null;
+  category: "injection" | "medicine";
+  medication_name: string;
+  dosage: string | null;
+  route: string | null;
+  frequency_label: string | null;
+  reminder_times: string[]; // 24h IST strings, e.g. ["09:00", "21:00"]
+  start_date: string;       // YYYY-MM-DD
+  end_date: string | null;
+  notes: string | null;
+  is_active: boolean;
+  last_notified_slot: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface GuardianNotification {
+  id: string;
+  patient_id: string;
+  guardian_id: string;
+  record_id: string | null;
+  schedule_id: string | null;
+  slot_key: string | null;
+  event_type: NotificationEventType;
+  channel: NotificationChannel;
+  title: string;
+  message: string;
+  status: NotificationStatus;
+  provider_response: string | null;
+  sent_at: string;
+  read_at: string | null;
+  /** Optional joined guardian display fields for hospital log view. */
+  guardian_name?: string;
+  guardian_phone?: string;
+}

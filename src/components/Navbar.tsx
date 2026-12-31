@@ -52,9 +52,14 @@ export default function Navbar({ hospitalName, city }: NavbarProps) {
             </button>
           </div>
         ) : (
-          <Link href="/login" className="text-sm text-slate-300 hover:text-white">
-            Hospital Login
-          </Link>
+          <div className="flex items-center gap-4 text-sm">
+            <Link href="/guardian" className="text-slate-300 hover:text-white">
+              Guardian Portal
+            </Link>
+            <Link href="/login" className="text-slate-300 hover:text-white">
+              Hospital Login
+            </Link>
+          </div>
         )}
       </div>
     </header>
