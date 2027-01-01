@@ -1,18 +1,18 @@
 import { NextResponse } from "next/server";
 import { isUuid } from "@/lib/access";
 import { readBody, route } from "@/lib/api";
-import { authorizeGuardianAccess } from "@/lib/guardian";
+import { getGuardianSession } from "@/lib/guardian";
 import { createServiceClient } from "@/lib/supabase/server";
 
 /**
  * POST /api/guardian/notifications/read
- * Marks one or all notifications as read for the verified guardian.
+ * Marks one or all notifications as read for the OTP-authenticated guardian.
  */
 export const POST = route(async (request) => {
-  const body = await readBody(request);
-  const auth = await authorizeGuardianAccess(body.uhid, body.phone_number, body.aadhaar_number);
+  const auth = await getGuardianSession();
   if (!auth.ok) return auth.response;
 
+  const body = await readBody(request);
   const db = createServiceClient();
   let query = db
     .from("guardian_notifications")
@@ -30,6 +30,5 @@ export const POST = route(async (request) => {
 
   const { error } = await query;
   if (error) throw new Error(error.message);
-
   return NextResponse.json({ ok: true });
 });

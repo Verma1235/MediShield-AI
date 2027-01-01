@@ -92,11 +92,12 @@ export const POST = route(async (request) => {
     console.error("[records/create] embedding failed for record", record.id, err);
   }
 
-  // 3. Notify mapped guardians (non-blocking) when a medicine or injection is administered.
+  // 3. Notify mapped guardians (non-blocking) for enabled events (medicine, injection, diet, reports).
   const guardianNotificationsSent = await notifyGuardiansOfRecord(
     record,
     auth.patient,
-    getAppBaseUrl(request)
+    getAppBaseUrl(request),
+    auth.session.hospital.id
   );
 
   return NextResponse.json(

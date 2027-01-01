@@ -1,373 +1,945 @@
 "use client";
 
 import {
-  CheckCircle2,
+  Activity,
   CheckSquare,
-  Clock,
+  ChevronDown,
+  ChevronUp,
+  FlaskConical,
+  Loader2,
+  Pencil,
+  Pill,
   Plus,
   Printer,
   RotateCcw,
+  Save,
   ShieldCheck,
   Sparkles,
   Square,
+  StickyNote,
+  Syringe,
   Trash2,
+  Utensils,
+  X,
+  type LucideIcon,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { formatTimestamp, maskAadhaar } from "@/lib/format";
-import type { ClinicalRecord, Patient } from "@/lib/types";
-
-export interface ShiftChecklistItem {
-  id: string;
-  label: string;
-  categoryHint?: "medicine" | "injection" | "diet" | "blood_report" | "vitals" | "other";
-  completed: boolean;
-  completedAt?: string;
-  isCustom?: boolean;
-}
-
-const DEFAULT_ITEMS: ShiftChecklistItem[] = [
-  { id: "med", label: "Medicine / Oral Dose", categoryHint: "medicine", completed: false },
-  { id: "inj", label: "IV / IM Injection", categoryHint: "injection", completed: false },
-  { id: "diet", label: "Diet / Meal Given", categoryHint: "diet", completed: false },
-  { id: "report", label: "Diagnostic / Blood Report", categoryHint: "blood_report", completed: false },
-  { id: "vitals", label: "Vitals Monitored (BP / Temp / SpO2)", categoryHint: "vitals", completed: false },
-  { id: "cannula", label: "IV Cannula Site Inspected", categoryHint: "other", completed: false },
-];
+import {
+  SHIFT_LABELS,
+  SHIFT_TASK_CATEGORIES,
+  type ClinicalRecord,
+  type Patient,
+  type ShiftHandoverTask,
+  type ShiftLabel,
+  type ShiftSubItem,
+  type ShiftTaskCategory,
+} from "@/lib/types";
 
 interface Props {
   patient: Patient;
   records?: ClinicalRecord[];
-  /** Smaller layout for the patient portal header. */
   compact?: boolean;
 }
 
-/**
- * Printable QR wristband with Nursing Shift Handover Checklist.
- * Allows current shift nurses to check off completed tasks (Medicine, Injection, Diet, Reports, etc.),
- * add custom task fields, and prints the handover status directly on the wristband / bed-tag.
- */
+const CAT_META: Record<ShiftTaskCategory, { label: string; icon: LucideIcon; cls: string }> = {
+  medicine: { label: "Medicine / Oral", icon: Pill, cls: "bg-teal-50 text-medteal border-teal-200" },
+  injection: { label: "Injection", icon: Syringe, cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  diet: { label: "Diet / Meal", icon: Utensils, cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  blood_report: { label: "Report", icon: FlaskConical, cls: "bg-amber-50 text-amber-800 border-amber-200" },
+  vitals: { label: "Vitals", icon: Activity, cls: "bg-sky-50 text-sky-700 border-sky-200" },
+  other: { label: "Other", icon: StickyNote, cls: "bg-slate-100 text-slate-700 border-slate-200" },
+};
+
+function makeLocalDefaults(patientId: string): ShiftHandoverTask[] {
+  const now = new Date().toISOString();
+  const base = (
+    id: string,
+    category: ShiftTaskCategory,
+    title: string,
+    sort_order: number,
+    sub_items: ShiftSubItem[] = []
+  ): ShiftHandoverTask => ({
+    id,
+    patient_id: patientId,
+    hospital_id: null,
+    category,
+    title,
+    shift_label: "All Shifts",
+    due_time: null,
+    notes: null,
+    sub_items,
+    completed: false,
+    completed_at: null,
+    completed_by: null,
+    sort_order,
+    created_at: now,
+    updated_at: now,
+  });
+
+  return [
+    base("local_med", "medicine", "Medicine / Oral Dose", 1, [
+      { id: "sub_med_1", label: "Morning Dose", detail: "After breakfast", due_time: "09:00", completed: false },
+      { id: "sub_med_2", label: "Night Dose", detail: "After dinner", due_time: "21:00", completed: false },
+    ]),
+    base("local_inj", "injection", "IV / IM Injection", 2, [
+      { id: "sub_inj_1", label: "Scheduled IV Dose", detail: "Slow IV push", due_time: "10:00", completed: false },
+    ]),
+    base("local_diet", "diet", "Diet / Meal Given", 3, [
+      { id: "sub_d_1", label: "Breakfast", due_time: "08:30", completed: false },
+      { id: "sub_d_2", label: "Lunch", due_time: "13:00", completed: false },
+      { id: "sub_d_3", label: "Dinner", due_time: "20:00", completed: false },
+    ]),
+    base("local_rep", "blood_report", "Diagnostic / Blood Report", 4),
+    base("local_vit", "vitals", "Vitals Monitored (BP / Temp / SpO2)", 5),
+    base("local_can", "other", "IV Cannula Site Inspected", 6),
+  ];
+}
+
+function shortTime(iso?: string | null): string {
+  if (!iso) return "";
+  try {
+    return formatTimestamp(iso).split(" ")[1] ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export default function WristbandQrCard({ patient, records = [], compact = false }: Props) {
   const hasAllergies = !!patient.allergies && !/^none/i.test(patient.allergies.trim());
-  const qrSize = compact ? 104 : 140;
+  const qrSize = compact ? 104 : 136;
+  const storageKey = `medishield_shift_tasks_v2_${patient.id}`;
 
-  const storageKey = `medishield_shift_checklist_${patient.id}`;
-  const [items, setItems] = useState<ShiftChecklistItem[]>(DEFAULT_ITEMS);
-  const [newFieldLabel, setNewFieldLabel] = useState("");
-  const [hydrated, setHydrated] = useState(false);
+  const [tasks, setTasks] = useState<ShiftHandoverTask[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [dbMode, setDbMode] = useState<"supabase" | "local">("supabase");
+  const [dbNotice, setDbNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  // Load persisted checklist from localStorage
-  useEffect(() => {
+  const [staffName, setStaffName] = useState("Ward Nurse");
+  const [shiftFilter, setShiftFilter] = useState<ShiftLabel>("All Shifts");
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
+
+  // Add/Edit Task state
+  const [showAddTask, setShowAddTask] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [taskForm, setTaskForm] = useState({
+    category: "medicine" as ShiftTaskCategory,
+    title: "",
+    shift_label: "All Shifts" as ShiftLabel,
+    due_time: "",
+    notes: "",
+  });
+
+  // Add/Edit Sub-Item state
+  const [subDraft, setSubDraft] = useState({ label: "", detail: "", due_time: "" });
+  const [editingSubKey, setEditingSubKey] = useState<string | null>(null); // `${taskId}:${subId}`
+  const [editSubDraft, setEditSubDraft] = useState({ label: "", detail: "", due_time: "" });
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const saveLocal = useCallback(
+    (next: ShiftHandoverTask[]) => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {}
+    },
+    [storageKey]
+  );
+
+  const loadTasks = useCallback(async () => {
+    setLoading(true);
     try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setItems(parsed);
+      const res = await fetch(`/api/shift-tasks?patient_id=${encodeURIComponent(patient.id)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Database table unavailable");
+      setTasks((data.tasks ?? []) as ShiftHandoverTask[]);
+      setDbMode("supabase");
+      setDbNotice(null);
+    } catch (err) {
+      setDbMode("local");
+      setDbNotice(
+        `Using local fallback (${err instanceof Error ? err.message : "run migration 006_shift_handover_tasks.sql for multi-device sync"}).`
+      );
+      try {
+        const saved = localStorage.getItem(storageKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setTasks(parsed as ShiftHandoverTask[]);
+            setLoading(false);
+            return;
+          }
         }
-      }
-    } catch (err) {
-      console.warn("Could not load shift checklist from storage:", err);
+      } catch {}
+      const defaults = makeLocalDefaults(patient.id);
+      setTasks(defaults);
+      saveLocal(defaults);
+    } finally {
+      setLoading(false);
     }
-    setHydrated(true);
-  }, [storageKey]);
+  }, [patient.id, storageKey, saveLocal]);
 
-  // Save checklist whenever items change
-  function updateItems(next: ShiftChecklistItem[]) {
-    setItems(next);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch (err) {
-      console.warn("Could not save shift checklist to storage:", err);
-    }
-  }
+  useEffect(() => {
+    void loadTasks();
+  }, [loadTasks]);
 
-  // Toggle checkbox state
-  function toggleItem(id: string) {
-    const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const next = items.map((item) => {
-      if (item.id === id) {
-        const nextCompleted = !item.completed;
-        return {
-          ...item,
-          completed: nextCompleted,
-          completedAt: nextCompleted ? timeStr : undefined,
-        };
-      }
-      return item;
-    });
-    updateItems(next);
-  }
-
-  // Add new custom task field
-  function handleAddField(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = newFieldLabel.trim();
-    if (!clean) return;
-
-    const newItem: ShiftChecklistItem = {
-      id: `custom_${Date.now()}`,
-      label: clean,
-      categoryHint: "other",
-      completed: false,
-      isCustom: true,
+  async function patchTask(task: ShiftHandoverTask, patch: Partial<ShiftHandoverTask>) {
+    const nextLocal: ShiftHandoverTask = {
+      ...task,
+      ...patch,
+      updated_at: new Date().toISOString(),
     };
+    const nextList = tasks.map((t) => (t.id === task.id ? nextLocal : t));
+    setTasks(nextList);
 
-    updateItems([...items, newItem]);
-    setNewFieldLabel("");
-  }
+    if (dbMode === "local") {
+      saveLocal(nextList);
+      return;
+    }
 
-  // Remove a custom field
-  function handleRemoveCustomField(id: string) {
-    updateItems(items.filter((item) => item.id !== id));
-  }
-
-  // 1-Click Auto-sync from today's saved records
-  function syncFromClinicalLogs() {
-    if (!records || records.length === 0) return;
-
-    const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const hasInjection = records.some((r) => r.category === "injection");
-    const hasMedicine = records.some((r) => r.category === "medicine");
-    const hasDiet = records.some((r) => r.category === "diet");
-    const hasReport = records.some((r) => r.category === "blood_report" || r.category === "ecg");
-
-    const next = items.map((item) => {
-      if (item.categoryHint === "injection" && hasInjection && !item.completed) {
-        return { ...item, completed: true, completedAt: timeStr };
-      }
-      if (item.categoryHint === "medicine" && hasMedicine && !item.completed) {
-        return { ...item, completed: true, completedAt: timeStr };
-      }
-      if (item.categoryHint === "diet" && hasDiet && !item.completed) {
-        return { ...item, completed: true, completedAt: timeStr };
-      }
-      if (item.categoryHint === "blood_report" && hasReport && !item.completed) {
-        return { ...item, completed: true, completedAt: timeStr };
-      }
-      return item;
-    });
-
-    updateItems(next);
-  }
-
-  // Reset all checkboxes for the next shift handover
-  function resetForNextShift() {
-    if (confirm("Reset checklist for next shift? Custom fields will be retained, but completion checkmarks will be cleared.")) {
-      const next = items.map((item) => ({ ...item, completed: false, completedAt: undefined }));
-      updateItems(next);
+    try {
+      const res = await fetch("/api/shift-tasks", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ patient_id: patient.id, id: task.id, ...patch }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Update failed");
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? (data.task as ShiftHandoverTask) : t)));
+    } catch (err) {
+      console.warn("[shift-tasks] patch failed:", err);
+      void loadTasks();
     }
   }
 
-  const completedCount = items.filter((i) => i.completed).length;
-  const totalCount = items.length;
+  async function toggleTask(task: ShiftHandoverTask) {
+    const nextCompleted = !task.completed;
+    await patchTask(task, {
+      completed: nextCompleted,
+      completed_at: nextCompleted ? new Date().toISOString() : null,
+      completed_by: nextCompleted ? staffName.trim() || "Ward Staff" : null,
+    });
+  }
+
+  function startEditTask(task: ShiftHandoverTask) {
+    setEditingTaskId(task.id);
+    setShowAddTask(false);
+    setTaskForm({
+      category: task.category,
+      title: task.title,
+      shift_label: task.shift_label,
+      due_time: task.due_time || "",
+      notes: task.notes || "",
+    });
+  }
+
+  async function handleSaveTaskForm(e: FormEvent) {
+    e.preventDefault();
+    const title = taskForm.title.trim();
+    if (!title || busy) return;
+    setBusy(true);
+
+    try {
+      if (editingTaskId) {
+        const target = tasks.find((t) => t.id === editingTaskId);
+        if (target) {
+          await patchTask(target, {
+            category: taskForm.category,
+            title,
+            shift_label: taskForm.shift_label,
+            due_time: taskForm.due_time || null,
+            notes: taskForm.notes.trim() || null,
+          });
+        }
+        setEditingTaskId(null);
+      } else if (dbMode === "local") {
+        const now = new Date().toISOString();
+        const created: ShiftHandoverTask = {
+          id: `local_${Date.now()}`,
+          patient_id: patient.id,
+          hospital_id: null,
+          category: taskForm.category,
+          title,
+          shift_label: taskForm.shift_label,
+          due_time: taskForm.due_time || null,
+          notes: taskForm.notes.trim() || null,
+          sub_items: [],
+          completed: false,
+          completed_at: null,
+          completed_by: null,
+          sort_order: tasks.length + 1,
+          created_at: now,
+          updated_at: now,
+        };
+        const next = [...tasks, created];
+        setTasks(next);
+        saveLocal(next);
+        setShowAddTask(false);
+      } else {
+        const res = await fetch("/api/shift-tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            patient_id: patient.id,
+            category: taskForm.category,
+            title,
+            shift_label: taskForm.shift_label,
+            due_time: taskForm.due_time || undefined,
+            notes: taskForm.notes.trim() || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? "Create failed");
+        setTasks((prev) => [...prev, data.task as ShiftHandoverTask]);
+        setShowAddTask(false);
+      }
+      setTaskForm({ category: "medicine", title: "", shift_label: "All Shifts", due_time: "", notes: "" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteTask(taskId: string) {
+    const next = tasks.filter((t) => t.id !== taskId);
+    setTasks(next);
+    if (expandedTaskId === taskId) setExpandedTaskId(null);
+    if (dbMode === "local") {
+      saveLocal(next);
+      return;
+    }
+    try {
+      await fetch(
+        `/api/shift-tasks?patient_id=${encodeURIComponent(patient.id)}&id=${encodeURIComponent(taskId)}`,
+        { method: "DELETE" }
+      );
+    } catch {
+      void loadTasks();
+    }
+  }
+
+  // --- Sub-Items CRUD (Medicine / Oral Dose, Diet / Meal, Injection, etc.) ---
+  async function addSubItem(task: ShiftHandoverTask, e: FormEvent) {
+    e.preventDefault();
+    const label = subDraft.label.trim();
+    if (!label) return;
+    const newSub: ShiftSubItem = {
+      id: `sub_${Date.now()}`,
+      label,
+      detail: subDraft.detail.trim() || undefined,
+      due_time: subDraft.due_time || undefined,
+      completed: false,
+    };
+    const nextSubs = [...(Array.isArray(task.sub_items) ? task.sub_items : []), newSub];
+    setSubDraft({ label: "", detail: "", due_time: "" });
+    await patchTask(task, { sub_items: nextSubs, completed: false });
+  }
+
+  async function toggleSubItem(task: ShiftHandoverTask, subId: string) {
+    const nowIso = new Date().toISOString();
+    const nextSubs = (task.sub_items ?? []).map((s) =>
+      s.id === subId
+        ? {
+            ...s,
+            completed: !s.completed,
+            completed_at: !s.completed ? nowIso : undefined,
+            completed_by: !s.completed ? staffName.trim() || "Ward Staff" : undefined,
+          }
+        : s
+    );
+    const allDone = nextSubs.length > 0 && nextSubs.every((s) => s.completed);
+    await patchTask(task, {
+      sub_items: nextSubs,
+      completed: allDone,
+      completed_at: allDone ? nowIso : null,
+      completed_by: allDone ? staffName.trim() || "Ward Staff" : null,
+    });
+  }
+
+  async function saveSubItemEdit(task: ShiftHandoverTask, subId: string) {
+    const label = editSubDraft.label.trim();
+    if (!label) return;
+    const nextSubs = (task.sub_items ?? []).map((s) =>
+      s.id === subId
+        ? {
+            ...s,
+            label,
+            detail: editSubDraft.detail.trim() || undefined,
+            due_time: editSubDraft.due_time || undefined,
+          }
+        : s
+    );
+    setEditingSubKey(null);
+    await patchTask(task, { sub_items: nextSubs });
+  }
+
+  async function deleteSubItem(task: ShiftHandoverTask, subId: string) {
+    const nextSubs = (task.sub_items ?? []).filter((s) => s.id !== subId);
+    await patchTask(task, { sub_items: nextSubs });
+  }
+
+  async function syncFromLogs() {
+    setBusy(true);
+    try {
+      if (dbMode === "local") {
+        const nowIso = new Date().toISOString();
+        const cats = new Set(records.map((r) => r.category));
+        const next = tasks.map((t) => {
+          const hit =
+            (t.category === "medicine" && cats.has("medicine")) ||
+            (t.category === "injection" && cats.has("injection")) ||
+            (t.category === "diet" && cats.has("diet")) ||
+            (t.category === "blood_report" && (cats.has("blood_report") || cats.has("ecg")));
+          return hit && !t.completed
+            ? { ...t, completed: true, completed_at: nowIso, completed_by: `${staffName} (auto)` }
+            : t;
+        });
+        setTasks(next);
+        saveLocal(next);
+      } else {
+        const res = await fetch("/api/shift-tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ patient_id: patient.id, action: "sync_logs", staff_name: staffName }),
+        });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.tasks)) setTasks(data.tasks as ShiftHandoverTask[]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetShift() {
+    setBusy(true);
+    setConfirmReset(false);
+    try {
+      if (dbMode === "local") {
+        const next = tasks.map((t) => ({
+          ...t,
+          completed: false,
+          completed_at: null,
+          completed_by: null,
+          sub_items: (t.sub_items ?? []).map((s) => ({
+            ...s,
+            completed: false,
+            completed_at: undefined,
+            completed_by: undefined,
+          })),
+        }));
+        setTasks(next);
+        saveLocal(next);
+      } else {
+        const res = await fetch("/api/shift-tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ patient_id: patient.id, action: "reset_shift" }),
+        });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.tasks)) setTasks(data.tasks as ShiftHandoverTask[]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const visibleTasks =
+    shiftFilter === "All Shifts"
+      ? tasks
+      : tasks.filter((t) => t.shift_label === "All Shifts" || t.shift_label === shiftFilter);
+
+  const completedCount = visibleTasks.filter((t) => t.completed).length;
+  const totalCount = visibleTasks.length;
   const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
   return (
     <div className="space-y-4">
-      {/* ======================================================== */}
-      {/* PRINT AREA (Printed on Wristband / Bedside Tag)          */}
-      {/* ======================================================== */}
+      {/* PRINTABLE WRISTBAND + HANDOVER TAG */}
       <div className="print-area rounded-xl border-2 border-dashed border-teal-600 bg-white p-4 shadow-sm">
-        {/* Top Demographics Bar */}
         <div className="flex items-start gap-4">
           <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-2">
             <QRCodeSVG value={patient.uhid} size={qrSize} level="M" marginSize={1} />
           </div>
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-widest text-medteal">
-              <ShieldCheck className="h-3.5 w-3.5 text-medteal" />
+              <ShieldCheck className="h-3.5 w-3.5" />
               MediShield Bedside Wristband
             </p>
-            <p className="mt-0.5 font-mono text-xl font-extrabold tracking-wide text-navy">
-              {patient.uhid}
-            </p>
+            <p className="mt-0.5 font-mono text-xl font-extrabold tracking-wide text-navy">{patient.uhid}</p>
             <p className="truncate text-base font-bold text-slate-900">{patient.full_name}</p>
             <p className="text-xs text-slate-600">
               {[patient.age != null ? `${patient.age} yrs` : null, patient.gender].filter(Boolean).join(" · ") || "—"}
             </p>
-            <p className="text-xs text-slate-500 font-mono">Aadhaar {maskAadhaar(patient.aadhaar_last4)}</p>
+            <p className="font-mono text-xs text-slate-500">Aadhaar {maskAadhaar(patient.aadhaar_last4)}</p>
             {hasAllergies && (
-              <p className="mt-1 inline-block max-w-full truncate rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-950 border border-amber-300">
-                ⚠️ Allergy: {patient.allergies}
+              <p className="mt-1 inline-block max-w-full truncate rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-950">
+                Allergy: {patient.allergies}
               </p>
             )}
           </div>
         </div>
 
-        {/* Divider with Handover Status Heading */}
         <div className="mt-3.5 border-t border-slate-300 pt-3">
           <div className="flex items-center justify-between">
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-800">
-              Nursing Shift Handover Status · Next Shift Verification
+              Nursing Shift Handover · {shiftFilter}
             </p>
-            <span className="font-mono text-[10px] text-slate-500 font-bold">
-              {completedCount}/{totalCount} Completed
+            <span className="font-mono text-[10px] font-bold text-slate-500">
+              {completedCount}/{totalCount} Done
             </span>
           </div>
 
-          {/* Checklist Grid (Rendered in Print View) */}
-          <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
-            {items.map((item) => (
+          <div className="mt-2 grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
+            {visibleTasks.map((task) => (
               <div
-                key={item.id}
-                className={`flex items-center gap-1.5 rounded px-2 py-1 border ${
-                  item.completed
-                    ? "bg-teal-50/80 border-teal-300 text-teal-950 font-semibold"
-                    : "bg-slate-50 border-slate-200 text-slate-600"
+                key={task.id}
+                className={`rounded border px-2 py-1.5 ${
+                  task.completed ? "border-teal-300 bg-teal-50/80 text-teal-950" : "border-slate-200 bg-slate-50 text-slate-700"
                 }`}
               >
-                <span className="shrink-0 font-mono text-sm font-bold">
-                  {item.completed ? "☑" : "☐"}
-                </span>
-                <span className="truncate">{item.label}</span>
-                {item.completed && item.completedAt && (
-                  <span className="ml-auto text-[10px] text-teal-800 font-mono shrink-0">
-                    {item.completedAt}
-                  </span>
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <span className="font-mono">{task.completed ? "☑" : "☐"}</span>
+                  <span className="truncate">{task.title}</span>
+                  {task.completed && task.completed_at && (
+                    <span className="ml-auto shrink-0 font-mono text-[10px] text-teal-800">
+                      {shortTime(task.completed_at)}
+                    </span>
+                  )}
+                </div>
+                {Array.isArray(task.sub_items) && task.sub_items.length > 0 && (
+                  <ul className="mt-1 space-y-0.5 pl-4 text-[10px]">
+                    {task.sub_items.map((sub) => (
+                      <li key={sub.id} className="flex items-center gap-1">
+                        <span className="font-mono">{sub.completed ? "☑" : "☐"}</span>
+                        <span className="truncate">
+                          {sub.label}
+                          {sub.due_time ? ` (${sub.due_time})` : ""}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
             ))}
           </div>
-
-          <p className="mt-2.5 text-[9px] text-slate-400 italic">
-            Scan wristband QR before medication administration to verify patient identity and 24h conflict guard.
-          </p>
         </div>
       </div>
 
-      {/* ======================================================== */}
-      {/* SCREEN INTERACTIVE CONTROLS (Hidden during printing)     */}
-      {/* ======================================================== */}
-      <div className="no-print rounded-xl border border-slate-200 bg-slate-50/90 p-4 shadow-sm space-y-3.5">
+      {/* INTERACTIVE SHIFT HANDOVER CONTROLS (Hidden during print) */}
+      <div className="no-print space-y-3 rounded-xl border border-slate-200 bg-slate-50/90 p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
           <div>
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+            <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-800">
               <CheckSquare className="h-4 w-4 text-medteal" />
-              Nurse Shift Handover Tracker
+              Nursing Shift Handover Tracker
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  dbMode === "supabase" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"
+                }`}
+              >
+                {dbMode === "supabase" ? "Synced DB" : "Local"}
+              </span>
             </h4>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Tick tasks completed during your shift so the incoming nurse sees what is done and pending.
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Add, edit, or delete tasks and sub-options (Medicine doses, Diet meals, Injections).
             </p>
           </div>
 
-          {/* Quick Actions */}
-          <div className="flex items-center gap-1.5">
-            {records.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void syncFromLogs()}
+              disabled={busy}
+              className="inline-flex items-center gap-1 rounded border border-teal-300 bg-teal-100/70 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-200/70"
+            >
+              <Sparkles className="h-3 w-3 text-medteal" /> Sync Logs
+            </button>
+            {confirmReset ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void resetShift()}
+                  className="rounded bg-alert px-2 py-1 text-[11px] font-bold text-white"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-600"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={syncFromClinicalLogs}
-                className="inline-flex items-center gap-1 rounded bg-teal-100/70 px-2 py-1 text-[11px] font-semibold text-teal-900 border border-teal-300 hover:bg-teal-200/70 transition"
-                title="Auto-tick items matching today's saved records"
+                onClick={() => setConfirmReset(true)}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
               >
-                <Sparkles className="h-3 w-3 text-medteal" />
-                Sync from Logs
+                <RotateCcw className="h-3 w-3 text-slate-500" /> Reset Shift
               </button>
             )}
             <button
               type="button"
-              onClick={resetForNextShift}
-              className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-[11px] font-medium text-slate-700 border border-slate-300 hover:bg-slate-100 transition"
-              title="Clear all checkboxes for next shift"
+              onClick={() => {
+                setEditingTaskId(null);
+                setTaskForm({ category: "medicine", title: "", shift_label: "All Shifts", due_time: "", notes: "" });
+                setShowAddTask((v) => !v);
+              }}
+              className="btn btn-primary py-1 px-2.5 text-[11px]"
             >
-              <RotateCcw className="h-3 w-3 text-slate-500" />
-              Reset Shift
+              {showAddTask ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+              {showAddTask ? "Close" : "Add Task"}
             </button>
           </div>
         </div>
 
-        {/* Progress bar */}
+        {dbNotice && (
+          <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+            {dbNotice}
+          </p>
+        )}
+
+        {/* Shift Filter & Nurse Name */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1">
+            {SHIFT_LABELS.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setShiftFilter(s)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                  shiftFilter === s
+                    ? "border-medteal bg-medteal text-white"
+                    : "border-slate-300 bg-white text-slate-600 hover:border-medteal"
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <input
+            className="input w-40 py-1 text-[11px]"
+            placeholder="Staff / Nurse name"
+            value={staffName}
+            onChange={(e) => setStaffName(e.target.value)}
+            maxLength={60}
+          />
+        </div>
+
+        {/* Progress */}
         <div>
-          <div className="flex justify-between text-[11px] font-medium text-slate-700 mb-1">
-            <span>Shift Handover Progress</span>
+          <div className="mb-1 flex justify-between text-[11px] font-medium text-slate-700">
+            <span>Shift Progress ({shiftFilter})</span>
             <span className="font-bold text-medteal">
-              {completedCount} of {totalCount} Done ({progressPct}%)
+              {completedCount}/{totalCount} Done ({progressPct}%)
             </span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
             <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                progressPct === 100 ? "bg-emerald-500" : "bg-medteal"
-              }`}
+              className={`h-full rounded-full transition-all ${progressPct === 100 ? "bg-emerald-500" : "bg-medteal"}`}
               style={{ width: `${progressPct}%` }}
             />
           </div>
         </div>
 
-        {/* Interactive Checkbox List */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {items.map((item) => (
-            <div
-              key={item.id}
-              onClick={() => toggleItem(item.id)}
-              className={`flex items-center justify-between rounded-lg border p-2.5 cursor-pointer transition select-none ${
-                item.completed
-                  ? "bg-teal-50 border-teal-300 text-teal-950 shadow-xs"
-                  : "bg-white border-slate-200 text-slate-700 hover:border-slate-300"
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                {item.completed ? (
-                  <CheckSquare className="h-4 w-4 text-medteal shrink-0" />
-                ) : (
-                  <Square className="h-4 w-4 text-slate-400 shrink-0" />
-                )}
-                <span
-                  className={`text-xs truncate ${
-                    item.completed ? "font-bold text-slate-900" : "font-medium"
+        {/* Add / Edit Task Form */}
+        {(showAddTask || editingTaskId) && (
+          <form onSubmit={handleSaveTaskForm} className="space-y-2.5 rounded-lg border border-teal-200 bg-white p-3 text-xs">
+            <p className="font-bold uppercase tracking-wider text-medteal">
+              {editingTaskId ? "Edit Task" : "Add New Handover Task"}
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                className="input py-1.5 text-xs"
+                placeholder="Task title (e.g. Oral Antibiotics, Insulin Check)"
+                value={taskForm.title}
+                onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })}
+                required
+              />
+              <select
+                className="input py-1.5 text-xs"
+                value={taskForm.category}
+                onChange={(e) => setTaskForm({ ...taskForm, category: e.target.value as ShiftTaskCategory })}
+              >
+                {SHIFT_TASK_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{CAT_META[c].label}</option>
+                ))}
+              </select>
+              <select
+                className="input py-1.5 text-xs"
+                value={taskForm.shift_label}
+                onChange={(e) => setTaskForm({ ...taskForm, shift_label: e.target.value as ShiftLabel })}
+              >
+                {SHIFT_LABELS.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+              <input
+                type="time"
+                className="input py-1.5 font-mono text-xs"
+                value={taskForm.due_time}
+                onChange={(e) => setTaskForm({ ...taskForm, due_time: e.target.value })}
+              />
+            </div>
+            <input
+              className="input py-1.5 text-xs"
+              placeholder="Optional notes / instruction..."
+              value={taskForm.notes}
+              onChange={(e) => setTaskForm({ ...taskForm, notes: e.target.value })}
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn btn-outline flex-1 py-1.5 text-xs"
+                onClick={() => {
+                  setShowAddTask(false);
+                  setEditingTaskId(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="btn btn-primary flex-1 py-1.5 text-xs">
+                <Save className="h-3.5 w-3.5" />
+                {editingTaskId ? "Save Changes" : "Create Task"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Task List with Expandable Sub-Options */}
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-medteal" /> Loading tasks…
+          </div>
+        ) : (
+          <ul className="space-y-2">
+            {visibleTasks.map((task) => {
+              const meta = CAT_META[task.category] ?? CAT_META.other;
+              const CatIcon = meta.icon;
+              const expanded = expandedTaskId === task.id;
+              const subs = Array.isArray(task.sub_items) ? task.sub_items : [];
+              const subDone = subs.filter((s) => s.completed).length;
+
+              return (
+                <li
+                  key={task.id}
+                  className={`rounded-lg border p-2.5 transition ${
+                    task.completed ? "border-teal-300 bg-teal-50/70" : "border-slate-200 bg-white"
                   }`}
                 >
-                  {item.label}
-                </span>
-              </div>
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void toggleTask(task)}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      {task.completed ? (
+                        <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-medteal" />
+                      ) : (
+                        <Square className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`text-xs font-bold ${task.completed ? "text-teal-950" : "text-navy"}`}>
+                            {task.title}
+                          </span>
+                          <span className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.cls}`}>
+                            <CatIcon className="h-2.5 w-2.5" /> {meta.label}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            {task.shift_label}
+                          </span>
+                          {task.due_time && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800">
+                              {task.due_time}
+                            </span>
+                          )}
+                        </div>
+                        {task.notes && <p className="mt-0.5 text-[11px] text-slate-500">{task.notes}</p>}
+                        {task.completed && (
+                          <p className="mt-0.5 font-mono text-[10px] text-teal-800">
+                            Done {shortTime(task.completed_at)} by {task.completed_by || "Ward Staff"}
+                          </p>
+                        )}
+                      </div>
+                    </button>
 
-              <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                {item.completed && item.completedAt ? (
-                  <span className="text-[10px] font-mono text-teal-800 bg-teal-100 px-1.5 py-0.5 rounded">
-                    {item.completedAt}
-                  </span>
-                ) : (
-                  <span className="text-[10px] text-slate-400">Pending</span>
-                )}
-                {item.isCustom && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRemoveCustomField(item.id);
-                    }}
-                    className="text-slate-400 hover:text-red-600 p-0.5"
-                    title="Remove custom task"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedTaskId(expanded ? null : task.id)}
+                        className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-semibold text-slate-700 hover:border-medteal hover:text-medteal"
+                        title="Manage sub-options"
+                      >
+                        {subs.length > 0 ? `${subDone}/${subs.length}` : "Sub"}
+                        {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditTask(task)}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-navy"
+                        title="Edit task"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteTask(task.id)}
+                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-alert"
+                        title="Delete task"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
 
-        {/* Add More Fields Form */}
-        <form onSubmit={handleAddField} className="flex gap-2 pt-1 border-t border-slate-200">
-          <input
-            type="text"
-            className="input text-xs py-1.5 flex-1"
-            placeholder="Add custom task (e.g. Dressing Change, Insulin Check, Pre-op Fasting...)"
-            value={newFieldLabel}
-            onChange={(e) => setNewFieldLabel(e.target.value)}
-            maxLength={60}
-          />
-          <button
-            type="submit"
-            disabled={!newFieldLabel.trim()}
-            className="btn btn-outline text-xs py-1.5 px-3 shrink-0 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 text-medteal" />
-            Add Field
-          </button>
-        </form>
+                  {/* Nested Sub-Items Panel */}
+                  {expanded && (
+                    <div className="mt-2.5 space-y-2 border-t border-slate-200/80 pt-2.5 pl-5">
+                      {subs.length > 0 && (
+                        <ul className="space-y-1.5">
+                          {subs.map((sub) => {
+                            const key = `${task.id}:${sub.id}`;
+                            const isEditing = editingSubKey === key;
+                            return (
+                              <li
+                                key={sub.id}
+                                className={`rounded border px-2 py-1.5 text-[11px] ${
+                                  sub.completed ? "border-teal-200 bg-teal-50/70" : "border-slate-200 bg-slate-50/70"
+                                }`}
+                              >
+                                {isEditing ? (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    <input
+                                      className="input min-w-[110px] flex-1 py-1 text-[11px]"
+                                      value={editSubDraft.label}
+                                      onChange={(e) => setEditSubDraft({ ...editSubDraft, label: e.target.value })}
+                                    />
+                                    <input
+                                      className="input w-28 py-1 text-[11px]"
+                                      placeholder="Dose/detail"
+                                      value={editSubDraft.detail}
+                                      onChange={(e) => setEditSubDraft({ ...editSubDraft, detail: e.target.value })}
+                                    />
+                                    <input
+                                      type="time"
+                                      className="input w-24 py-1 font-mono text-[11px]"
+                                      value={editSubDraft.due_time}
+                                      onChange={(e) => setEditSubDraft({ ...editSubDraft, due_time: e.target.value })}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => void saveSubItemEdit(task, sub.id)}
+                                      className="btn btn-primary py-1 px-2 text-[10px]"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingSubKey(null)}
+                                      className="btn btn-outline py-1 px-2 text-[10px]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => void toggleSubItem(task, sub.id)}
+                                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                    >
+                                      {sub.completed ? (
+                                        <CheckSquare className="h-3.5 w-3.5 shrink-0 text-medteal" />
+                                      ) : (
+                                        <Square className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                      )}
+                                      <span className={`truncate font-semibold ${sub.completed ? "text-teal-950" : "text-slate-800"}`}>
+                                        {sub.label}
+                                      </span>
+                                      {sub.detail && <span className="truncate text-slate-500">· {sub.detail}</span>}
+                                      {sub.due_time && (
+                                        <span className="shrink-0 font-mono text-[10px] text-amber-800">
+                                          [{sub.due_time}]
+                                        </span>
+                                      )}
+                                    </button>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingSubKey(key);
+                                          setEditSubDraft({
+                                            label: sub.label,
+                                            detail: sub.detail || "",
+                                            due_time: sub.due_time || "",
+                                          });
+                                        }}
+                                        className="rounded p-0.5 text-slate-500 hover:text-navy"
+                                        title="Edit sub-option"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void deleteSubItem(task, sub.id)}
+                                        className="rounded p-0.5 text-slate-400 hover:text-alert"
+                                        title="Delete sub-option"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
 
-        {/* Print Wristband Trigger */}
+                      {/* Add Sub-Option Form */}
+                      <form onSubmit={(e) => void addSubItem(task, e)} className="flex flex-wrap gap-1.5">
+                        <input
+                          className="input min-w-[120px] flex-1 py-1 text-[11px]"
+                          placeholder={
+                            task.category === "medicine"
+                              ? "Add dose (e.g. Tab. Paracetamol 650mg)"
+                              : task.category === "injection"
+                              ? "Add injection (e.g. Inj. Pantoprazole 40mg IV)"
+                              : task.category === "diet"
+                              ? "Add meal (e.g. Evening Soup / Khichdi)"
+                              : "Add sub-option..."
+                          }
+                          value={subDraft.label}
+                          onChange={(e) => setSubDraft({ ...subDraft, label: e.target.value })}
+                          required
+                        />
+                        <input
+                          className="input w-28 py-1 text-[11px]"
+                          placeholder="Detail / dose"
+                          value={subDraft.detail}
+                          onChange={(e) => setSubDraft({ ...subDraft, detail: e.target.value })}
+                        />
+                        <input
+                          type="time"
+                          className="input w-24 py-1 font-mono text-[11px]"
+                          value={subDraft.due_time}
+                          onChange={(e) => setSubDraft({ ...subDraft, due_time: e.target.value })}
+                        />
+                        <button type="submit" className="btn btn-outline py-1 px-2 text-[11px]">
+                          <Plus className="h-3 w-3 text-medteal" /> Add
+                        </button>
+                      </form>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
         <button
           type="button"
           onClick={() => window.print()}

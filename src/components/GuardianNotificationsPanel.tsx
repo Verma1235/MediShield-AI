@@ -6,13 +6,17 @@ import {
   BellRing,
   Check,
   Copy,
+  Download,
   ExternalLink,
+  FileCode2,
   Loader2,
   Mail,
+  Pencil,
   Phone,
   Plus,
   RefreshCw,
   Send,
+  Settings2,
   ShieldCheck,
   Trash2,
   UserPlus,
@@ -35,7 +39,6 @@ type SubTab = "guardians" | "schedules" | "notifications";
 interface Props {
   patientId: string;
   patientUhid: string;
-  /** Changes when a new clinical record is saved so the notifications log refreshes automatically. */
   recordCount?: number;
 }
 
@@ -43,17 +46,31 @@ const RELATIONSHIPS = ["Spouse", "Parent", "Child", "Sibling", "Caregiver", "Rel
 const PRESET_TIMES = ["08:00", "09:00", "13:00", "14:00", "18:00", "21:00", "22:00"];
 
 function formatAadhaarInput(value: string): string {
-  return value
-    .replace(/\D/g, "")
-    .slice(0, 12)
-    .replace(/(\d{4})(?=\d)/g, "$1 ");
+  return value.replace(/\D/g, "").slice(0, 12).replace(/(\d{4})(?=\d)/g, "$1 ");
 }
 
 const EVENT_BADGE: Record<GuardianNotification["event_type"], { label: string; cls: string }> = {
   dose_given: { label: "Dose Given", cls: "bg-teal-50 text-medteal border-teal-200" },
   dose_due: { label: "Dose Due", cls: "bg-amber-50 text-amber-800 border-amber-200" },
   dose_alert: { label: "Safety Alert", cls: "bg-red-50 text-alert border-red-200" },
+  diet_logged: { label: "Meal / Diet", cls: "bg-emerald-50 text-emerald-800 border-emerald-200" },
+  report_added: { label: "Report", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
   guardian_linked: { label: "Linked", cls: "bg-slate-100 text-slate-700 border-slate-200" },
+};
+
+const EMPTY_FORM = {
+  full_name: "",
+  relationship: "Parent",
+  phone_number: "",
+  email: "",
+  aadhaar_number: "",
+  preferred_channel: "in_app" as NotificationChannel,
+  notify_on_dose_given: true,
+  notify_on_dose_due: true,
+  notify_on_diet: true,
+  notify_on_report: false,
+  is_primary: true,
+  is_active: true,
 };
 
 export default function GuardianNotificationsPanel({ patientId, patientUhid, recordCount = 0 }: Props) {
@@ -67,26 +84,20 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
   const [notifications, setNotifications] = useState<GuardianNotification[]>([]);
   const [providerStatus, setProviderStatus] = useState<{
     sms_configured: boolean;
+    sms_provider?: string;
     whatsapp_configured: boolean;
-    whatsapp_provider?: "meta" | "twilio" | "none";
+    whatsapp_provider?: string;
     email_configured?: boolean;
-    webhook_configured: boolean;
+    email_provider?: string;
     cron_configured: boolean;
   } | null>(null);
   const [testingGuardianId, setTestingGuardianId] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Add Guardian form state
-  const [showAddGuardian, setShowAddGuardian] = useState(false);
-  const [gName, setGName] = useState("");
-  const [gRel, setGRel] = useState("Parent");
-  const [gPhone, setGPhone] = useState("");
-  const [gEmail, setGEmail] = useState("");
-  const [gAadhaar, setGAadhaar] = useState("");
-  const [gChannel, setGChannel] = useState<NotificationChannel>("in_app");
-  const [gGiven, setGGiven] = useState(true);
-  const [gDue, setGDue] = useState(true);
-  const [gPrimary, setGPrimary] = useState(true);
+  // Add / Edit Guardian form state
+  const [showGuardianForm, setShowGuardianForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [gForm, setGForm] = useState(EMPTY_FORM);
   const [gBusy, setGBusy] = useState(false);
 
   // Add Schedule form state
@@ -122,10 +133,7 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
       setGuardians((gData.guardians ?? []) as PatientGuardian[]);
       setSchedules((sData.schedules ?? []) as MedicationSchedule[]);
       setNotifications((nData.notifications ?? []) as GuardianNotification[]);
-      if (pRes.ok) {
-        const pData = await pRes.json();
-        setProviderStatus(pData);
-      }
+      if (pRes.ok) setProviderStatus(await pRes.json());
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Could not load guardian data.");
     } finally {
@@ -138,63 +146,81 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
     void fetchAll();
   }, [fetchAll]);
 
-  // Auto-refresh notification log only when a new clinical record is added.
   useEffect(() => {
     if (recordCount > prevRecordCountRef.current) {
       prevRecordCountRef.current = recordCount;
-      const timer = setTimeout(() => {
-        void fetchAll();
-      }, 600);
+      const timer = setTimeout(() => void fetchAll(), 700);
       return () => clearTimeout(timer);
     }
     prevRecordCountRef.current = recordCount;
   }, [recordCount, fetchAll]);
 
-  async function copyGuardianPortalUrl() {
-    const url = `${window.location.origin}/guardian?uhid=${encodeURIComponent(patientUhid)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedLink(true);
-      toast.success("Guardian portal link copied.");
-      setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      toast.error("Could not copy link.");
-    }
+  function openAddGuardian() {
+    setEditingId(null);
+    setGForm(EMPTY_FORM);
+    setShowGuardianForm(true);
   }
 
-  async function handleAddGuardian(e: FormEvent) {
+  function openEditGuardian(g: PatientGuardian) {
+    setEditingId(g.id);
+    setGForm({
+      full_name: g.full_name,
+      relationship: g.relationship || "Family",
+      phone_number: g.phone_number,
+      email: g.email || "",
+      aadhaar_number: "",
+      preferred_channel: g.preferred_channel,
+      notify_on_dose_given: g.notify_on_dose_given !== false,
+      notify_on_dose_due: g.notify_on_dose_due !== false,
+      notify_on_diet: g.notify_on_diet !== false,
+      notify_on_report: g.notify_on_report === true,
+      is_primary: g.is_primary,
+      is_active: g.is_active,
+    });
+    setShowGuardianForm(true);
+  }
+
+  async function handleSaveGuardian(e: FormEvent) {
     e.preventDefault();
     if (gBusy) return;
     setGBusy(true);
     try {
+      const payload = {
+        patient_id: patientId,
+        ...(editingId ? { id: editingId } : {}),
+        full_name: gForm.full_name.trim(),
+        relationship: gForm.relationship,
+        phone_number: gForm.phone_number.trim(),
+        email: gForm.email.trim() || (editingId ? null : undefined),
+        aadhaar_number: gForm.aadhaar_number.replace(/\D/g, "") || undefined,
+        preferred_channel: gForm.preferred_channel,
+        notify_on_dose_given: gForm.notify_on_dose_given,
+        notify_on_dose_due: gForm.notify_on_dose_due,
+        notify_on_diet: gForm.notify_on_diet,
+        notify_on_report: gForm.notify_on_report,
+        is_primary: gForm.is_primary,
+        is_active: gForm.is_active,
+      };
+
       const res = await fetch("/api/guardians", {
-        method: "POST",
+        method: editingId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patient_id: patientId,
-          full_name: gName.trim(),
-          relationship: gRel,
-          phone_number: gPhone.trim(),
-          email: gEmail.trim() || undefined,
-          aadhaar_number: gAadhaar.replace(/\D/g, "") || undefined,
-          preferred_channel: gChannel,
-          notify_on_dose_given: gGiven,
-          notify_on_dose_due: gDue,
-          is_primary: gPrimary,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to map guardian.");
+      if (!res.ok) throw new Error(data.error ?? "Failed to save guardian.");
 
-      toast.success(`Guardian ${data.guardian.full_name} mapped & notified.`);
-      setGName("");
-      setGPhone("");
-      setGEmail("");
-      setGAadhaar("");
-      setShowAddGuardian(false);
+      toast.success(
+        editingId
+          ? `Guardian ${data.guardian.full_name} updated.`
+          : `Guardian ${data.guardian.full_name} mapped & notified.`
+      );
+      setShowGuardianForm(false);
+      setEditingId(null);
+      setGForm(EMPTY_FORM);
       await fetchAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to map guardian.");
+      toast.error(err instanceof Error ? err.message : "Save failed.");
     } finally {
       setGBusy(false);
     }
@@ -202,20 +228,23 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
 
   async function toggleGuardianPref(
     guardian: PatientGuardian,
-    field: "notify_on_dose_given" | "notify_on_dose_due" | "is_active"
+    field: "notify_on_dose_given" | "notify_on_dose_due" | "notify_on_diet" | "notify_on_report" | "is_active"
   ) {
     try {
+      const currentVal =
+        field === "notify_on_diet"
+          ? guardian.notify_on_diet !== false
+          : field === "notify_on_report"
+          ? guardian.notify_on_report === true
+          : Boolean(guardian[field]);
+
       const res = await fetch("/api/guardians", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patient_id: patientId,
-          id: guardian.id,
-          [field]: !guardian[field],
-        }),
+        body: JSON.stringify({ patient_id: patientId, id: guardian.id, [field]: !currentVal }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Could not update guardian.");
+      if (!res.ok) throw new Error(data.error ?? "Update failed.");
       setGuardians((prev) => prev.map((g) => (g.id === guardian.id ? (data.guardian as PatientGuardian) : g)));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Update failed.");
@@ -263,22 +292,27 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
     }
   }
 
+  async function copyGuardianPortalUrl() {
+    const url = `${window.location.origin}/guardian?uhid=${encodeURIComponent(patientUhid)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      toast.success("Guardian portal link copied.");
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      toast.error("Could not copy link.");
+    }
+  }
+
   function addTimeChip(time: string) {
     const clean = time.trim();
     if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(clean)) return;
     setSTimes((prev) => (prev.includes(clean) ? prev : [...prev, clean].sort()));
   }
 
-  function removeTimeChip(time: string) {
-    setSTimes((prev) => prev.filter((t) => t !== time));
-  }
-
   async function handleAddSchedule(e: FormEvent) {
     e.preventDefault();
-    if (sBusy || sTimes.length === 0) {
-      if (sTimes.length === 0) toast.error("Add at least one reminder time (HH:MM).");
-      return;
-    }
+    if (sBusy || sTimes.length === 0) return;
     setSBusy(true);
     try {
       const res = await fetch("/api/medication-schedules", {
@@ -298,7 +332,6 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Could not add schedule.");
-
       toast.success(`Schedule saved for ${data.schedule.medication_name}.`);
       setSName("");
       setSDosage("");
@@ -318,11 +351,7 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
       const res = await fetch("/api/medication-schedules", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patient_id: patientId,
-          id: schedule.id,
-          is_active: !schedule.is_active,
-        }),
+        body: JSON.stringify({ patient_id: patientId, id: schedule.id, is_active: !schedule.is_active }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Could not update schedule.");
@@ -338,8 +367,7 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
         `/api/medication-schedules?patient_id=${encodeURIComponent(patientId)}&id=${encodeURIComponent(id)}`,
         { method: "DELETE" }
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Could not delete schedule.");
+      if (!res.ok) throw new Error("Could not delete schedule.");
       setSchedules((prev) => prev.filter((s) => s.id !== id));
       toast.info("Medication schedule deleted.");
     } catch (err) {
@@ -357,14 +385,11 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Reminder check failed.");
-
       if (data.notifications_sent > 0) {
         toast.success(`Sent ${data.notifications_sent} guardian reminder notification(s).`);
         setTab("notifications");
       } else {
-        toast.info(
-          `Checked ${data.schedules_checked} schedule(s) at ${data.checked_at_ist} IST — ${data.duplicates_skipped} duplicate(s) skipped, 0 newly due.`
-        );
+        toast.info(`Checked ${data.schedules_checked} schedule(s) at ${data.checked_at_ist} IST — 0 newly due.`);
       }
       await fetchAll();
     } catch (err) {
@@ -381,10 +406,10 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold text-navy">
             <BellRing className="h-4 w-4 text-medteal" />
-            Guardian Mapping &amp; Automated Dose Alerts
+            Guardian Mapping &amp; Automated Alerts
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Notify guardians automatically when medicines are given or scheduled doses are due (IST).
+            Sends rich HTML/PDF updates when medicine, diet/meals, or reports are logged (IST).
           </p>
           {providerStatus && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
@@ -395,13 +420,7 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                     : "border-slate-200 bg-slate-100 text-slate-500"
                 }`}
               >
-                WhatsApp
-                {providerStatus.whatsapp_provider === "meta"
-                  ? " (Meta)"
-                  : providerStatus.whatsapp_provider === "twilio"
-                  ? " (Twilio)"
-                  : ""}
-                : {providerStatus.whatsapp_configured ? "Ready" : "Not configured"}
+                WhatsApp{providerStatus.whatsapp_provider && providerStatus.whatsapp_provider !== "none" ? ` (${providerStatus.whatsapp_provider})` : ""}: {providerStatus.whatsapp_configured ? "Ready" : "Off"}
               </span>
               <span
                 className={`rounded-full border px-2 py-0.5 ${
@@ -410,7 +429,7 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                     : "border-slate-200 bg-slate-100 text-slate-500"
                 }`}
               >
-                SMS: {providerStatus.sms_configured ? "Ready" : "Not configured"}
+                SMS (Fast2SMS): {providerStatus.sms_configured ? "Ready" : "Off"}
               </span>
               <span
                 className={`rounded-full border px-2 py-0.5 ${
@@ -419,30 +438,20 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                     : "border-slate-200 bg-slate-100 text-slate-500"
                 }`}
               >
-                Email: {providerStatus.email_configured ? "Ready" : "Not configured"}
-              </span>
-              <span
-                className={`rounded-full border px-2 py-0.5 ${
-                  providerStatus.cron_configured
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : "border-slate-200 bg-slate-100 text-slate-500"
-                }`}
-              >
-                Auto-Cron: {providerStatus.cron_configured ? "Protected" : "No CRON_SECRET"}
+                Email: {providerStatus.email_configured ? "Ready" : "Off"}
               </span>
             </div>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={copyGuardianPortalUrl}
-            className="btn btn-outline py-1.5 px-2.5 text-xs"
-            title="Copy Guardian Portal link with UHID pre-filled"
-          >
+          <Link href="/dashboard/settings" className="btn btn-outline py-1.5 px-2.5 text-xs">
+            <Settings2 className="h-3.5 w-3.5 text-medteal" />
+            Settings
+          </Link>
+          <button type="button" onClick={copyGuardianPortalUrl} className="btn btn-outline py-1.5 px-2.5 text-xs">
             {copiedLink ? <Check className="h-3.5 w-3.5 text-medteal" /> : <Copy className="h-3.5 w-3.5" />}
-            Copy Portal Link
+            Copy Link
           </button>
           <Link
             href={`/guardian?uhid=${encodeURIComponent(patientUhid)}`}
@@ -491,7 +500,7 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
             <p className="font-semibold">Could not load guardian module</p>
             <p className="mt-0.5">{loadError}</p>
             <p className="mt-1 text-slate-600">
-              Make sure <code>supabase/migrations/003_guardians_and_notifications.sql</code> has been run in Supabase SQL Editor.
+              Ensure migrations <code>003</code>, <code>004</code>, and <code>005</code> have been run in Supabase SQL Editor.
             </p>
           </div>
         )}
@@ -503,38 +512,39 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
           </div>
         ) : (
           <>
-            {/* ===================================================== */}
-            {/* TAB 1: GUARDIANS                                       */}
-            {/* ===================================================== */}
+            {/* TAB 1: GUARDIANS */}
             {tab === "guardians" && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <p className="text-xs text-slate-600">
-                    Guardians can verify via UHID + contact number (or optional linked Aadhaar) at <code>/guardian</code>.
+                    Guardians log in at <code>/guardian</code> using <strong>OTP verification</strong> (SMS / WhatsApp / Email).
                   </p>
                   <button
                     type="button"
                     className="btn btn-primary py-1.5 px-3 text-xs shrink-0"
-                    onClick={() => setShowAddGuardian((v) => !v)}
+                    onClick={() => (showGuardianForm ? setShowGuardianForm(false) : openAddGuardian())}
                   >
-                    {showAddGuardian ? <X className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
-                    {showAddGuardian ? "Close Form" : "Map Guardian"}
+                    {showGuardianForm ? <X className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
+                    {showGuardianForm ? "Close Form" : "Map Guardian"}
                   </button>
                 </div>
 
-                {showAddGuardian && (
-                  <form onSubmit={handleAddGuardian} className="rounded-lg border border-teal-200 bg-teal-50/40 p-4 space-y-3">
+                {showGuardianForm && (
+                  <form onSubmit={handleSaveGuardian} className="rounded-lg border border-teal-200 bg-teal-50/40 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold uppercase tracking-wider text-medteal">
+                        {editingId ? "Edit Guardian & Channel Settings" : "Map New Guardian"}
+                      </p>
+                    </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
                         <label className="label" htmlFor="guard-name">Guardian Name *</label>
                         <input
                           id="guard-name"
                           className="input"
-                          placeholder="Sunita Sharma"
-                          value={gName}
-                          onChange={(e) => setGName(e.target.value)}
+                          value={gForm.full_name}
+                          onChange={(e) => setGForm({ ...gForm, full_name: e.target.value })}
                           required
-                          maxLength={120}
                         />
                       </div>
                       <div>
@@ -542,8 +552,8 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                         <select
                           id="guard-rel"
                           className="input"
-                          value={gRel}
-                          onChange={(e) => setGRel(e.target.value)}
+                          value={gForm.relationship}
+                          onChange={(e) => setGForm({ ...gForm, relationship: e.target.value })}
                         >
                           {RELATIONSHIPS.map((r) => (
                             <option key={r} value={r}>{r}</option>
@@ -557,72 +567,103 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                           className="input font-mono"
                           inputMode="tel"
                           placeholder="9876543210"
-                          value={gPhone}
-                          onChange={(e) => setGPhone(e.target.value)}
+                          value={gForm.phone_number}
+                          onChange={(e) => setGForm({ ...gForm, phone_number: e.target.value })}
                           required
                         />
                       </div>
                       <div>
-                        <label className="label" htmlFor="guard-aadhaar">Aadhaar Number (Optional)</label>
-                        <input
-                          id="guard-aadhaar"
-                          className="input font-mono tracking-wider"
-                          inputMode="numeric"
-                          placeholder="1234 5678 9012"
-                          value={gAadhaar}
-                          onChange={(e) => setGAadhaar(formatAadhaarInput(e.target.value))}
-                        />
-                        <p className="mt-0.5 text-[10px] text-slate-500">Stored only as salted SHA-256 hash.</p>
-                      </div>
-                      <div className="sm:col-span-2">
                         <label className="label" htmlFor="guard-email">
-                          Email Address {gChannel === "email" ? "*" : "(Optional)"}
+                          Email Address {gForm.preferred_channel === "email" ? "*" : "(Optional)"}
                         </label>
                         <input
                           id="guard-email"
                           type="email"
                           className="input"
                           placeholder="guardian@gmail.com"
-                          value={gEmail}
-                          onChange={(e) => setGEmail(e.target.value)}
-                          required={gChannel === "email"}
-                          maxLength={254}
+                          value={gForm.email}
+                          onChange={(e) => setGForm({ ...gForm, email: e.target.value })}
+                          required={gForm.preferred_channel === "email"}
                         />
                       </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
-                        <input type="checkbox" checked={gGiven} onChange={(e) => setGGiven(e.target.checked)} />
-                        Notify when dose given
-                      </label>
-                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
-                        <input type="checkbox" checked={gDue} onChange={(e) => setGDue(e.target.checked)} />
-                        Notify when dose due
-                      </label>
-                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
-                        <input type="checkbox" checked={gPrimary} onChange={(e) => setGPrimary(e.target.checked)} />
-                        Primary guardian
-                      </label>
-                      <div className="flex items-center gap-1.5 ml-auto">
-                        <span className="text-slate-500 font-medium">Channel:</span>
+                      <div>
+                        <label className="label" htmlFor="guard-aadhaar">
+                          {editingId ? "Update Aadhaar (Optional)" : "Aadhaar Number (Optional)"}
+                        </label>
+                        <input
+                          id="guard-aadhaar"
+                          className="input font-mono tracking-wider"
+                          inputMode="numeric"
+                          placeholder={editingId ? "Leave blank to keep existing" : "1234 5678 9012"}
+                          value={gForm.aadhaar_number}
+                          onChange={(e) => setGForm({ ...gForm, aadhaar_number: formatAadhaarInput(e.target.value) })}
+                        />
+                      </div>
+                      <div>
+                        <label className="label" htmlFor="guard-channel">Sending Service / Channel</label>
                         <select
-                          className="input py-1 px-2 text-xs w-auto"
-                          value={gChannel}
-                          onChange={(e) => setGChannel(e.target.value as NotificationChannel)}
+                          id="guard-channel"
+                          className="input"
+                          value={gForm.preferred_channel}
+                          onChange={(e) =>
+                            setGForm({ ...gForm, preferred_channel: e.target.value as NotificationChannel })
+                          }
                         >
-                          <option value="in_app">In-App Portal</option>
+                          <option value="in_app">In-App Portal Only</option>
                           <option value="whatsapp">WhatsApp (+ Portal)</option>
-                          <option value="sms">SMS (+ Portal)</option>
-                          <option value="email">Email (+ Portal)</option>
+                          <option value="sms">SMS - Fast2SMS Quick (+ Portal)</option>
+                          <option value="email">Email HTML + PDF (+ Portal)</option>
                           <option value="webhook">Webhook (+ Portal)</option>
                         </select>
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={gForm.notify_on_dose_given}
+                          onChange={(e) => setGForm({ ...gForm, notify_on_dose_given: e.target.checked })}
+                        />
+                        Medicine / Injection
+                      </label>
+                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={gForm.notify_on_diet}
+                          onChange={(e) => setGForm({ ...gForm, notify_on_diet: e.target.checked })}
+                        />
+                        Meal / Diet
+                      </label>
+                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={gForm.notify_on_dose_due}
+                          onChange={(e) => setGForm({ ...gForm, notify_on_dose_due: e.target.checked })}
+                        />
+                        Dose Due Reminders
+                      </label>
+                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={gForm.notify_on_report}
+                          onChange={(e) => setGForm({ ...gForm, notify_on_report: e.target.checked })}
+                        />
+                        Lab / ECG Reports
+                      </label>
+                      <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={gForm.is_primary}
+                          onChange={(e) => setGForm({ ...gForm, is_primary: e.target.checked })}
+                        />
+                        Primary
+                      </label>
+                    </div>
+
                     <button type="submit" className="btn btn-primary w-full py-2 text-xs" disabled={gBusy}>
                       {gBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      Save &amp; Map Guardian
+                      {editingId ? "Update Guardian" : "Save & Map Guardian"}
                     </button>
                   </form>
                 )}
@@ -652,11 +693,9 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                                   Primary
                                 </span>
                               )}
-                              {!g.is_active && (
-                                <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
-                                  Paused
-                                </span>
-                              )}
+                              <span className="rounded bg-navy/5 px-1.5 py-0.5 text-[10px] uppercase font-bold text-navy">
+                                {g.preferred_channel.replace("_", "-")}
+                              </span>
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-3 text-slate-600 font-mono">
                               <span className="inline-flex items-center gap-1">
@@ -675,41 +714,49 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                                   {maskAadhaar(g.aadhaar_last4)}
                                 </span>
                               )}
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] uppercase font-sans font-semibold">
-                                {g.preferred_channel.replace("_", "-")}
-                              </span>
+                            </div>
+
+                            {/* Quick per-guardian event toggles */}
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {(
+                                [
+                                  ["notify_on_dose_given", "Med", g.notify_on_dose_given !== false],
+                                  ["notify_on_diet", "Diet", g.notify_on_diet !== false],
+                                  ["notify_on_dose_due", "Due", g.notify_on_dose_due !== false],
+                                  ["notify_on_report", "Report", g.notify_on_report === true],
+                                ] as const
+                              ).map(([field, label, on]) => (
+                                <button
+                                  key={field}
+                                  type="button"
+                                  onClick={() => void toggleGuardianPref(g, field)}
+                                  className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition ${
+                                    on
+                                      ? "border-teal-300 bg-teal-50 text-medteal"
+                                      : "border-slate-200 bg-white text-slate-400"
+                                  }`}
+                                >
+                                  {label}: {on ? "ON" : "OFF"}
+                                </button>
+                              ))}
                             </div>
                           </div>
 
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => void toggleGuardianPref(g, "notify_on_dose_given")}
-                              className={`rounded border px-2 py-1 text-[10px] font-semibold transition ${
-                                g.notify_on_dose_given
-                                  ? "border-teal-300 bg-teal-50 text-medteal"
-                                  : "border-slate-200 bg-white text-slate-400"
-                              }`}
+                              onClick={() => openEditGuardian(g)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-navy hover:border-medteal hover:text-medteal"
+                              title="Edit guardian details & sending channel"
                             >
-                              Given: {g.notify_on_dose_given ? "ON" : "OFF"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void toggleGuardianPref(g, "notify_on_dose_due")}
-                              className={`rounded border px-2 py-1 text-[10px] font-semibold transition ${
-                                g.notify_on_dose_due
-                                  ? "border-amber-300 bg-amber-50 text-amber-800"
-                                  : "border-slate-200 bg-white text-slate-400"
-                              }`}
-                            >
-                              Due: {g.notify_on_dose_due ? "ON" : "OFF"}
+                              <Pencil className="h-3 w-3" />
+                              Edit
                             </button>
                             <button
                               type="button"
                               onClick={() => void sendTestMessage(g)}
                               disabled={testingGuardianId === g.id}
                               className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-navy hover:border-medteal hover:text-medteal disabled:opacity-50"
-                              title={`Send test notification via ${g.preferred_channel}`}
                             >
                               {testingGuardianId === g.id ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -735,14 +782,12 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
               </div>
             )}
 
-            {/* ===================================================== */}
-            {/* TAB 2: MEDICATION SCHEDULES                            */}
-            {/* ===================================================== */}
+            {/* TAB 2: MEDICATION SCHEDULES */}
             {tab === "schedules" && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-slate-600">
-                    Set daily medicine timings (IST). Automated endpoint: <code>/api/cron/medication-reminders</code>
+                    Set daily IST timings. Automated endpoint: <code>/api/cron/medication-reminders</code>
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     <button
@@ -759,7 +804,6 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                       className="btn btn-outline py-1.5 px-2.5 text-xs"
                       onClick={() => void runReminderCheck(true)}
                       disabled={cronBusy || schedules.length === 0}
-                      title="Immediately send a test dose reminder for all active schedules"
                     >
                       <Send className="h-3.5 w-3.5 text-amber-600" />
                       Test Reminder
@@ -819,23 +863,11 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                       </div>
                       <div>
                         <label className="label" htmlFor="sched-route">Route</label>
-                        <input
-                          id="sched-route"
-                          className="input"
-                          placeholder="Oral / IV / IM"
-                          value={sRoute}
-                          onChange={(e) => setSRoute(e.target.value)}
-                        />
+                        <input id="sched-route" className="input" value={sRoute} onChange={(e) => setSRoute(e.target.value)} />
                       </div>
                       <div>
                         <label className="label" htmlFor="sched-freq">Frequency</label>
-                        <input
-                          id="sched-freq"
-                          className="input"
-                          placeholder="Twice Daily (BD)"
-                          value={sFreq}
-                          onChange={(e) => setSFreq(e.target.value)}
-                        />
+                        <input id="sched-freq" className="input" value={sFreq} onChange={(e) => setSFreq(e.target.value)} />
                       </div>
                     </div>
 
@@ -848,8 +880,8 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                             className="inline-flex items-center gap-1 rounded-full border border-teal-300 bg-white px-2.5 py-0.5 text-xs font-mono font-semibold text-medteal"
                           >
                             {t}
-                            <button type="button" onClick={() => removeTimeChip(t)} className="text-slate-400 hover:text-alert">
-                              <X className="h-3 w-3" />
+                            <button type="button" onClick={() => setSTimes((p) => p.filter((x) => x !== t))}>
+                              <X className="h-3 w-3 text-slate-400 hover:text-alert" />
                             </button>
                           </span>
                         ))}
@@ -861,14 +893,9 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                           value={sCustomTime}
                           onChange={(e) => setSCustomTime(e.target.value)}
                         />
-                        <button
-                          type="button"
-                          onClick={() => addTimeChip(sCustomTime)}
-                          className="btn btn-outline py-1 px-2.5 text-xs"
-                        >
-                          <Plus className="h-3 w-3" /> Add Time
+                        <button type="button" onClick={() => addTimeChip(sCustomTime)} className="btn btn-outline py-1 px-2.5 text-xs">
+                          <Plus className="h-3 w-3" /> Add
                         </button>
-                        <span className="text-[10px] text-slate-500 ml-1">Quick:</span>
                         {PRESET_TIMES.map((t) => (
                           <button
                             key={t}
@@ -885,23 +912,11 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
                         <label className="label" htmlFor="sched-end">End Date (Optional)</label>
-                        <input
-                          id="sched-end"
-                          type="date"
-                          className="input"
-                          value={sEndDate}
-                          onChange={(e) => setSEndDate(e.target.value)}
-                        />
+                        <input id="sched-end" type="date" className="input" value={sEndDate} onChange={(e) => setSEndDate(e.target.value)} />
                       </div>
                       <div>
-                        <label className="label" htmlFor="sched-notes">Instructions / Notes</label>
-                        <input
-                          id="sched-notes"
-                          className="input"
-                          placeholder="After food"
-                          value={sNotes}
-                          onChange={(e) => setSNotes(e.target.value)}
-                        />
+                        <label className="label" htmlFor="sched-notes">Notes</label>
+                        <input id="sched-notes" className="input" value={sNotes} onChange={(e) => setSNotes(e.target.value)} />
                       </div>
                     </div>
 
@@ -914,17 +929,12 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
 
                 {schedules.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-slate-300 py-6 text-center text-xs text-slate-500">
-                    No dose schedules configured yet. Add a medicine schedule to automate guardian reminders.
+                    No dose schedules configured yet.
                   </p>
                 ) : (
                   <ul className="space-y-2">
                     {schedules.map((s) => (
-                      <li
-                        key={s.id}
-                        className={`rounded-lg border p-3 text-xs ${
-                          s.is_active ? "border-slate-200 bg-white" : "border-slate-200 bg-slate-50 opacity-70"
-                        }`}
-                      >
+                      <li key={s.id} className="rounded-lg border border-slate-200 bg-white p-3 text-xs">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -932,47 +942,22 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                               <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-medteal">
                                 {s.category}
                               </span>
-                              {s.dosage && (
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700">
-                                  {s.dosage}
-                                </span>
-                              )}
-                              {s.route && (
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700">
-                                  {s.route}
-                                </span>
-                              )}
+                              {s.dosage && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">{s.dosage}</span>}
                             </div>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] text-slate-500">Times (IST):</span>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
                               {s.reminder_times.map((t) => (
-                                <span
-                                  key={t}
-                                  className="rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800 border border-amber-200"
-                                >
-                                  {t}
+                                <span key={t} className="rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800 border border-amber-200">
+                                  {t} IST
                                 </span>
                               ))}
-                              {s.end_date && (
-                                <span className="text-[10px] text-slate-500 ml-1">Until {s.end_date}</span>
-                              )}
                             </div>
-                            {s.notes && <p className="mt-1 text-slate-600">{s.notes}</p>}
-                            {s.last_notified_slot && (
-                              <p className="mt-1 text-[10px] text-slate-400">
-                                Last automated reminder: {s.last_notified_slot} IST
-                              </p>
-                            )}
                           </div>
-
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => void toggleScheduleActive(s)}
                               className={`rounded border px-2 py-1 text-[10px] font-semibold ${
-                                s.is_active
-                                  ? "border-teal-300 bg-teal-50 text-medteal"
-                                  : "border-slate-300 bg-white text-slate-500"
+                                s.is_active ? "border-teal-300 bg-teal-50 text-medteal" : "border-slate-300 bg-white text-slate-500"
                               }`}
                             >
                               {s.is_active ? "Active" : "Paused"}
@@ -981,7 +966,6 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                               type="button"
                               onClick={() => void deleteSchedule(s.id)}
                               className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-alert"
-                              title="Delete schedule"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -994,32 +978,28 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
               </div>
             )}
 
-            {/* ===================================================== */}
-            {/* TAB 3: NOTIFICATION LOG                                */}
-            {/* ===================================================== */}
+            {/* TAB 3: NOTIFICATION LOG + PDF/HTML REPORTS */}
             {tab === "notifications" && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="text-xs text-slate-600">
-                    Audit log of all dose given, dose due, and alert notifications sent to guardians.
+                    Detailed notification log with downloadable PDF &amp; printable HTML reports.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => void fetchAll()}
-                    className="btn btn-outline py-1 px-2.5 text-xs"
-                  >
+                  <button type="button" onClick={() => void fetchAll()} className="btn btn-outline py-1 px-2.5 text-xs">
                     <RefreshCw className="h-3 w-3" /> Refresh
                   </button>
                 </div>
 
                 {notifications.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-slate-300 py-6 text-center text-xs text-slate-500">
-                    No notifications sent yet. Map a guardian and log a medicine or run a reminder check.
+                    No notifications sent yet.
                   </p>
                 ) : (
                   <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
                     {notifications.map((n) => {
                       const badge = EVENT_BADGE[n.event_type] ?? EVENT_BADGE.guardian_linked;
+                      const pdfUrl = `/api/notifications/${encodeURIComponent(n.id)}/pdf?patient_id=${encodeURIComponent(patientId)}`;
+                      const htmlUrl = `${pdfUrl}&format=html`;
                       return (
                         <li key={n.id} className="rounded-lg border border-slate-200 bg-white p-3 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1029,20 +1009,39 @@ export default function GuardianNotificationsPanel({ patientId, patientUhid, rec
                               </span>
                               <span className="font-semibold text-navy">{n.title}</span>
                             </div>
-                            <span className="font-mono text-[10px] text-slate-500">
-                              {formatTimestamp(n.sent_at)}
-                            </span>
+                            <span className="font-mono text-[10px] text-slate-500">{formatTimestamp(n.sent_at)}</span>
                           </div>
+                          {n.metadata?.reason && (
+                            <p className="mt-1 text-[11px] font-medium text-medteal">Reason: {n.metadata.reason}</p>
+                          )}
                           <p className="mt-1 text-slate-700 leading-relaxed">{n.message}</p>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
-                            <span>To: <strong>{n.guardian_name || "Guardian"}</strong> {n.guardian_phone ? `(${n.guardian_phone})` : ""}</span>
-                            <span>·</span>
-                            <span className="uppercase font-semibold">{n.channel.replace("_", "-")}</span>
-                            <span>·</span>
-                            <span className={n.status === "failed" ? "text-alert font-bold" : "text-emerald-700 font-semibold"}>
-                              {n.status.toUpperCase()}
-                            </span>
-                            {n.provider_response && <span>· {n.provider_response}</span>}
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                              <span>To: <strong>{n.guardian_name || "Guardian"}</strong> {n.guardian_phone ? `(${n.guardian_phone})` : ""}</span>
+                              <span>·</span>
+                              <span className="uppercase font-semibold">{n.channel.replace("_", "-")}</span>
+                              <span>·</span>
+                              <span className={n.status === "failed" ? "text-alert font-bold" : "text-emerald-700 font-semibold"}>
+                                {n.status.toUpperCase()}
+                              </span>
+                              {n.provider_response && <span>· {n.provider_response}</span>}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <a
+                                href={htmlUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-medteal hover:text-medteal"
+                              >
+                                <FileCode2 className="h-3 w-3" /> HTML
+                              </a>
+                              <a
+                                href={pdfUrl}
+                                className="inline-flex items-center gap-1 rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-medteal hover:bg-teal-100"
+                              >
+                                <Download className="h-3 w-3" /> PDF
+                              </a>
+                            </div>
                           </div>
                         </li>
                       );

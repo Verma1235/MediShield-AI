@@ -61,51 +61,65 @@ Every scanner screen has a manual entry box in case the webcam is unavailable. T
 
 ---
 
-## Contributions: Guardian Mapping, Automated Dose Reminders & Multi-Channel Notifications
+## Contributions: Guardian Notifications, Settings, OTP Portal & Shift Handover Tracker
 
-This contribution extends MediShield AI with a complete, serverless-compatible **Guardian Notification System** so family members/caregivers automatically receive alerts whenever a **medicine or injection is administered** or a **scheduled dose time is due** — with minimal changes to the existing codebase.
+This contribution extends MediShield AI with a complete, serverless-compatible **Guardian Notification System**, **Hospital Notification Settings**, **OTP-Verified Guardian Portal**, **HTML/PDF Clinical Update Reports**, and a **Database-Synced Nursing Shift Handover Tracker** — keeping all existing auth, wristband QR, conflict guard, RAG chatbot, and referral flows intact.
 
 ### What Was Implemented
 
-1. **Patient ↔ Guardian Mapping (`patient_guardians`)**
-   - Link one or more guardians to a patient using **contact number** (required, normalized to E.164 e.g. `+91...`) and optional **email address** + optional **12-digit Aadhaar** (stored strictly as a salted SHA-256 `aadhaar_hash` and `aadhaar_last4` — never plaintext).
-   - Per-guardian toggles: `notify_on_dose_given`, `notify_on_dose_due`, `is_primary`, `is_active`, and `preferred_channel` (`in_app` | `whatsapp` | `sms` | `email` | `webhook`).
+1. **Patient ↔ Guardian Mapping & Edit (`patient_guardians`)**
+   - Link one or more guardians to a patient using **contact number** (required, normalized to E.164 e.g. `+91...`), optional **email address**, and optional **12-digit Aadhaar** (stored strictly as a salted SHA-256 `aadhaar_hash` and `aadhaar_last4` — never plaintext).
+   - Full **Edit** option on every guardian card to update name, relationship, phone, email, optional Aadhaar, **sending channel**, primary/active state, and granular event toggles:
+     - `notify_on_dose_given` (Medicine / Injection given)
+     - `notify_on_diet` (Meal / Diet logged)
+     - `notify_on_dose_due` (Scheduled dose reminders)
+     - `notify_on_report` (Blood / ECG reports)
    - Duplicate active mapping for the same `(patient_id, phone_number)` is prevented at the database level.
 
-2. **Automated Medication Schedules & Cron Reminders (`medication_schedules`)**
-   - Hospital staff can schedule daily medicine/injection timings in IST (`Asia/Kolkata`, e.g. `09:00`, `14:00`, `21:00`) with optional dosage, route, frequency, end date, and instructions.
-   - Automated endpoint `/api/cron/medication-reminders` checks active schedules within a configurable minute window (default `±15 min`).
-   - **Idempotent deduplication:** Unique partial index on `(guardian_id, schedule_id, slot_key)` ensures running the cron repeatedly never sends duplicate reminders for the same dose slot.
-   - Includes in-app **Check Due Now** and **Test Reminder** actions for live demos without waiting for a cron tick.
+2. **Hospital Notification Settings (`/dashboard/settings`)**
+   - Toggle active delivery channels hospital-wide: **SMS (Fast2SMS Quick SMS)**, **WhatsApp (Fast2SMS / Meta fallback)**, **Email (HTML + PDF)**, and **In-App Guardian Portal**.
+   - Toggle automatic event triggers: **Medicine & Injection**, **Meal / Diet**, **Scheduled Dose Reminders**, **Blood / ECG Reports**, and **AI Safety Alerts**.
+   - Displays live provider configuration badges (booleans only — never exposing secrets).
+   - Notifications fire only when **both** the hospital setting and the individual guardian toggle are enabled.
 
-3. **Multi-Channel Notification Engine (`guardian_notifications` + `src/lib/notifications.ts`)**
-   - Automatically triggers on:
-     - `guardian_linked` — when a guardian is mapped to a patient.
-     - `dose_given` — when a `medicine` or `injection` is saved via `POST /api/records/create` (non-blocking hook).
-     - `dose_alert` — when a `medicine` or `injection` is saved with an AI safety override alert attached.
-     - `dose_due` — when a scheduled reminder slot is due.
-   - Supported delivery channels (zero-config fallback keeps everything working in the Guardian Portal inbox even when external providers are unset):
-     - **In-App Guardian Portal** (default, always logged in `guardian_notifications`)
-     - **Email** — Styled HTML + plain-text emails containing **Guardian Portal link, UHID, and login instructions**. Supports **Gmail SMTP (`nodemailer` App Password)** and **Resend REST API**.
-     - **WhatsApp (Official Meta Cloud API — recommended free tier)** — Serverless Graph API (`v21.0`) adapter supporting `hello_world`, custom 2-variable templates (`{{1}}`, `{{2}}`), and freeform 24h-window text. Takes priority over Twilio WhatsApp when `META_WA_TOKEN` + `META_WA_PHONE_NUMBER_ID` are set.
-     - **WhatsApp & SMS (Twilio)** — Supports Twilio SMS, WhatsApp Sandbox (`whatsapp:+14155238886`), and Content API templates (`TWILIO_WHATSAPP_CONTENT_SID`).
-     - **Generic Webhook** — Optional HMAC-signed POST webhook for custom SMS/WhatsApp/push gateways (n8n, Zapier, etc.).
-   - Logs exact provider status, message ID / SID, or error code & hint inside `guardian_notifications.provider_response`.
+3. **Automated Medication Schedules & Cron Reminders (`medication_schedules`)**
+   - Hospital staff can schedule daily medicine/injection timings in IST (`Asia/Kolkata`, e.g. `09:00`, `14:00`, `21:00`) with dosage, route, frequency, end date, and instructions.
+   - Automated endpoint `/api/cron/medication-reminders` (plus GitHub Actions workflow `.github/workflows/medication-reminders.yml`) checks active schedules within a configurable minute window (default `±15 min`).
+   - **Idempotent deduplication:** Unique partial index on `(guardian_id, schedule_id, slot_key)` ensures repeated cron runs never double-notify for the same dose slot.
+   - Includes in-app **Check Due Now** and **Test Reminder** buttons for instant verification.
 
-4. **Dedicated Public Guardian Portal (`/guardian`)**
-   - Public, read-only portal supporting `?uhid=MS-2026-XXXX` pre-fill.
-   - Zero patient data is returned before verifying **Patient UHID + Guardian Contact Number** (or optional linked **Aadhaar**).
-   - Shows unread alert count, mark-as-read actions, scheduled IST timings, recently administered medicines/injections, and **auto-refreshes every 20 seconds** (plus on tab focus).
+4. **Multi-Channel Notification Engine (`src/lib/notifications.ts`) — Fast2SMS, Email, Meta Fallback**
+   - **Twilio removed** and replaced cleanly with **Fast2SMS**:
+     - **SMS:** Fast2SMS Quick SMS (`POST https://www.fast2sms.com/dev/bulkV2`, `route: "q"`, 10-digit Indian mobile).
+     - **WhatsApp:** Fast2SMS WhatsApp API (`GET https://www.fast2sms.com/dev/whatsapp` with `authorization`, `message_id`, `numbers`, `variables_values=v1|v2`; pipe/newline sanitization included).
+     - **WhatsApp Fallback:** Optional Meta WhatsApp Cloud API (`v21.0`) when `FAST2SMS_WA_MESSAGE_ID` is unset.
+   - **Email (HTML + PDF Attachment):** Styled HTML email + real attached A4 PDF summary via **Gmail SMTP (`nodemailer`)** or **Resend REST API**, including live portal URL and OTP login instructions.
+   - **Generic Webhook:** Optional HMAC-signed POST webhook.
+   - **Dynamic Host URL (`getAppBaseUrl(request)`):** Automatically resolves the active deployment domain (`x-forwarded-host`/`host` + `proto`, non-localhost `NEXT_PUBLIC_APP_URL`, Vercel auto URLs) so emails, notifications, and referral QR links never send static `localhost` links in production.
+   - Automatically triggers on: `guardian_linked`, `dose_given`, `dose_alert`, `diet_logged`, `report_added`, and `dose_due`.
 
-5. **Hospital Management UI (`GuardianNotificationsPanel.tsx`)**
-   - Mounted inside `PatientPortal.tsx` in **hospital mode only** (referral view stays untouched).
-   - Three tabs: **Guardians**, **Dose Schedule**, and **Notifications** (live audit log).
-   - Shows live provider status pills (`WhatsApp (Meta/Twilio)`, `SMS`, `Email`, `Auto-Cron` — boolean flags only, never exposing secrets).
-   - Per-guardian one-click **Test** button and auto-refresh whenever a new clinical record is saved.
+5. **Detailed HTML & Downloadable PDF Notification Reports (`src/lib/pdf.ts`)**
+   - Pure-JS A4 PDF generation using **`pdf-lib`** (zero headless Chrome — fully Vercel serverless compatible).
+   - Stores a structured `metadata` JSONB snapshot inside `guardian_notifications` (exact reason, clinical fields, diet items/intake, lab values with `[ABNORMAL]` highlights, recorded by, AI alert, portal URL).
+   - View/download endpoints:
+     - Hospital: `GET /api/notifications/[id]/pdf?patient_id=...` (`&format=html` for HTML view)
+     - Guardian: `GET /api/guardian/notifications/[id]/pdf` (`&format=html` for HTML view)
 
-6. **Database Security**
-   - RLS is enabled on all three new tables (`patient_guardians`, `medication_schedules`, `guardian_notifications`) with **no public policies**.
-   - Privileges are explicitly revoked from `anon` and `authenticated`, allowing access strictly through server-side API routes using the service-role key.
+6. **OTP-Verified Public Guardian Portal (`/guardian`)**
+   - Direct phone-only unlock is disabled (`POST /api/guardian/verify` returns `403 OTP verification required`).
+   - 2-step **6-digit OTP verification** via **Email / SMS (Fast2SMS Quick) / WhatsApp**:
+     - Salted SHA-256 OTP hash stored in `guardian_otps` (never plaintext), 10-minute expiry, 45-second request cooldown, max 5 verification attempts.
+     - On success, issues a **12-hour HMAC-signed `httpOnly` cookie** (`ms_guardian_session`) validated with `timingSafeEqual`.
+   - Read-only dashboard displays: unread alert count, mark-as-read actions, **HTML/PDF download buttons**, active IST dose schedules, recent medicines/injections, **recent meals & diet logs**, and auto-refreshes every 20 seconds (plus on tab focus).
+
+7. **Database-Synced Nursing Shift Handover Tracker (`WristbandQrCard.tsx` + `/api/shift-tasks`)**
+   - Upgraded from `localStorage`-only to Supabase-synced (`shift_handover_tasks`) with graceful `localStorage` fallback.
+   - Full **Add / Edit / Delete** CRUD on **all** tasks (default + custom) and nested **sub-options** (`Medicine / Oral Dose`, `Injection`, `Diet / Meal`, `Report`, `Vitals`, `Other`).
+   - Shift filter (`All Shifts`, `Morning`, `Evening`, `Night`), staff/nurse name tracking, **Sync Logs** from today's `clinical_records`, inline **Confirm Reset** for next shift, auto-completing parent tasks when all sub-items are done, and nested sub-items rendered on the printed wristband tag.
+
+8. **Database Security**
+   - RLS is enabled on all new tables (`patient_guardians`, `medication_schedules`, `guardian_notifications`, `hospital_notification_settings`, `guardian_otps`, `shift_handover_tasks`) with **no public policies**.
+   - Privileges are revoked from `anon` and `authenticated`, allowing access strictly via server-side API routes using the service-role key.
 
 ---
 
@@ -113,38 +127,54 @@ This contribution extends MediShield AI with a complete, serverless-compatible *
 
 ```text
 MediShield-AI/
-├── supabase/
-│   └── migrations/
-│       ├── 003_guardians_and_notifications.sql   # [NEW] patient_guardians, medication_schedules, guardian_notifications + RLS
-│       └── 004_guardian_email_channel.sql        # [NEW] email column + 'email' channel check constraints
+├── .github/workflows/
+│   └── medication-reminders.yml                   # [NEW] Scheduled cron trigger (every 10 min)
+├── supabase/migrations/
+│   ├── 003_guardians_and_notifications.sql        # [NEW] patient_guardians, medication_schedules, guardian_notifications
+│   ├── 004_guardian_email_channel.sql             # [NEW] email column + 'email' channel constraints
+│   ├── 005_settings_otp_and_events.sql            # [NEW] hospital_notification_settings, guardian_otps, diet/report prefs, metadata
+│   └── 006_shift_handover_tasks.sql               # [NEW] shift_handover_tasks with sub_items JSONB
 ├── src/
 │   ├── app/
-│   │   ├── guardian/
-│   │   │   └── page.tsx                          # [NEW] Public /guardian portal route (?uhid=... pre-fill)
+│   │   ├── dashboard/settings/page.tsx            # [NEW] Hospital notification services & event settings page
+│   │   ├── guardian/page.tsx                      # [NEW] Public OTP-gated /guardian portal (?uhid=... pre-fill)
 │   │   └── api/
-│   │       ├── guardians/route.ts                # [NEW] GET/POST/PATCH/DELETE patient-guardian mapping
-│   │       ├── medication-schedules/route.ts     # [NEW] GET/POST/PATCH/DELETE IST dose schedules
+│   │       ├── settings/notifications/route.ts    # [NEW] GET/PUT hospital notification settings
+│   │       ├── shift-tasks/route.ts               # [NEW] GET/POST/PATCH/DELETE handover tasks + sync/reset
+│   │       ├── guardians/route.ts                 # [NEW] GET/POST/PATCH(edit)/DELETE guardian mappings
+│   │       ├── medication-schedules/route.ts      # [NEW] GET/POST/PATCH/DELETE IST dose schedules
 │   │       ├── notifications/
-│   │       │   ├── route.ts                      # [NEW] GET hospital notification audit log
-│   │       │   └── test/route.ts                 # [NEW] GET provider status flags; POST one-click test alert
-│   │       ├── cron/
-│   │       │   └── medication-reminders/route.ts # [NEW] GET/POST automated due-dose reminder dispatcher
+│   │       │   ├── route.ts                       # [NEW] GET hospital notification audit log
+│   │       │   ├── test/route.ts                  # [NEW] GET provider flags; POST test notification
+│   │       │   └── [id]/pdf/route.ts              # [NEW] GET hospital notification PDF/HTML download
+│   │       ├── cron/medication-reminders/route.ts # [NEW] GET/POST automated due-dose reminder dispatcher
 │   │       ├── guardian/
-│   │       │   ├── verify/route.ts               # [NEW] POST public guardian verification & portal data
-│   │       │   └── notifications/read/route.ts   # [NEW] POST mark guardian notification(s) as read
-│   │       └── records/
-│   │           └── create/route.ts               # [MOD] Non-blocking hook -> notifyGuardiansOfRecord()
+│   │       │   ├── otp/request/route.ts           # [NEW] POST send 6-digit OTP (SMS/WA/Email)
+│   │       │   ├── otp/verify/route.ts            # [NEW] POST verify OTP & set signed cookie
+│   │       │   ├── session/route.ts               # [NEW] GET authenticated guardian dashboard payload
+│   │       │   ├── logout/route.ts                # [NEW] POST clear guardian session cookie
+│   │       │   ├── verify/route.ts                # [NEW] Deprecated (returns 403 OTP required)
+│   │       │   └── notifications/
+│   │       │       ├── read/route.ts              # [NEW] POST mark notification(s) as read
+│   │       │       └── [id]/pdf/route.ts          # [NEW] GET guardian PDF/HTML download
+│   │       ├── records/create/route.ts            # [MOD] Non-blocking hook for med, diet & report alerts
+│   │       └── referrals/create/route.ts          # [MOD] Uses getAppBaseUrl(request)
 │   ├── components/
-│   │   ├── GuardianNotificationsPanel.tsx        # [NEW] Hospital UI: Guardians | Dose Schedule | Notifications + Test
-│   │   ├── GuardianPortalClient.tsx              # [NEW] Public guardian verification gate + live inbox/schedule
-│   │   ├── PatientPortal.tsx                     # [MOD] Mounts GuardianNotificationsPanel in hospital mode
-│   │   └── Navbar.tsx                            # [MOD] Adds "Guardian Portal" link on public header
+│   │   ├── NotificationSettingsClient.tsx         # [NEW] Services & events settings UI
+│   │   ├── GuardianNotificationsPanel.tsx         # [NEW] Guardians (w/ Edit) | Dose Schedule | Notifications (w/ PDF/HTML)
+│   │   ├── GuardianPortalClient.tsx               # [NEW] 2-step OTP login + live inbox, diet & medicine portal
+│   │   ├── WristbandQrCard.tsx                    # [MOD] DB-synced full CRUD + nested sub-options + print view
+│   │   ├── PatientPortal.tsx                      # [MOD] Mounts GuardianNotificationsPanel in hospital mode
+│   │   └── Navbar.tsx                             # [MOD] Adds Settings (hospital) & Guardian Portal (public) links
 │   └── lib/
-│       ├── guardian.ts                           # [NEW] Phone/email/time normalization, IST helpers, authorizeGuardianAccess()
-│       ├── notifications.ts                      # [NEW] Multi-channel engine (In-App, Email, Meta WA, Twilio, Webhook) + cron runner
-│       └── types.ts                              # [MOD] Appends guardian, schedule, and notification types
-├── .env.example                                  # [MOD] Documents optional CRON, Email, Twilio, Meta WA, Webhook keys
-└── package.json / package-lock.json              # [MOD] Adds nodemailer & @types/nodemailer for SMTP email
+│       ├── api.ts                                 # [MOD] Adds getAppBaseUrl(request)
+│       ├── guardian.ts                            # [NEW] Phone/email/OTP/cookie helpers & Fast2SMS 10-digit formatter
+│       ├── notifications.ts                       # [NEW] Fast2SMS SMS/WA, Email w/ PDF, Meta fallback, OTP & cron engine
+│       ├── pdf.ts                                 # [NEW] pdf-lib A4 PDF generator + rich HTML report renderer
+│       ├── settings.ts                            # [NEW] Hospital notification settings loader & defaults
+│       └── types.ts                               # [MOD] Adds guardian, settings, metadata, and shift task types
+├── .env.example                                   # [MOD] Cleaned to active keys (Fast2SMS, SMTP, Cron, optional fallbacks)
+└── package.json / package-lock.json               # [MOD] Adds nodemailer, @types/nodemailer, pdf-lib
 ```
 
 ---
@@ -153,27 +183,28 @@ MediShield-AI/
 
 ```mermaid
 flowchart TD
-    A["Hospital Staff Maps Guardian (Phone + Optional Email/Aadhaar)"] --> B["POST /api/guardians -> patient_guardians"]
-    B --> C["Welcome Notification (guardian_linked)"]
+    A["Hospital Admin Configures Services & Events (/dashboard/settings)"] --> B["hospital_notification_settings"]
+    C["Staff Maps / Edits Guardian (Phone, Email, Channel, Med/Diet/Due/Report Toggles)"] --> D["POST/PATCH /api/guardians -> patient_guardians"]
 
-    D["Staff Logs Medicine / Injection"] --> E["POST /api/records/create"]
-    E --> F["Save clinical_records + patient_embeddings"]
-    F --> G["notifyGuardiansOfRecord() -> dose_given / dose_alert"]
+    E["Staff Logs Medicine / Injection / Diet / Report"] --> F["POST /api/records/create"]
+    F --> G["notifyGuardiansOfRecord() (checks hospital settings + guardian toggles)"]
 
-    H["Staff Adds Daily IST Dose Schedule"] --> I["POST /api/medication-schedules"]
-    I --> J["Automated Cron / Check Due Now -> /api/cron/medication-reminders"]
-    J --> K["dispatchDueMedicationReminders() (idempotent slot dedupe) -> dose_due"]
+    H["Staff Adds IST Dose Schedule"] --> I["POST /api/medication-schedules"]
+    I --> J["Cron / Check Due Now -> /api/cron/medication-reminders"]
+    J --> K["dispatchDueMedicationReminders() (idempotent dedupe) -> dose_due"]
 
-    C --> L["Multi-Channel Delivery Engine (src/lib/notifications.ts)"]
+    D --> L["Multi-Channel Engine (src/lib/notifications.ts)"]
     G --> L
     K --> L
 
-    L --> M["Log to guardian_notifications (In-App Inbox)"]
-    L --> N["Optional External Delivery: Meta WA / Twilio WA & SMS / Gmail SMTP / Resend / Webhook"]
+    L --> M["Snapshot metadata + PDF/HTML Report -> guardian_notifications"]
+    L --> N["External Delivery: Fast2SMS Quick SMS / Fast2SMS WA / Gmail SMTP (w/ PDF) / Resend / Meta WA"]
 
-    M --> O["Guardian Opens /guardian?uhid=MS-YYYY-XXXX"]
-    O --> P["POST /api/guardian/verify (UHID + Phone or Aadhaar)"]
-    P --> Q["Read-Only Portal: Live Alerts, IST Schedule & Given Medicines"]
+    O["Guardian Opens /guardian?uhid=MS-YYYY-XXXX"] --> P["Step 1: POST /api/guardian/otp/request (SMS / WA / Email OTP)"]
+    P --> Q["Step 2: POST /api/guardian/otp/verify -> 12h httpOnly Signed Cookie"]
+    Q --> R["GET /api/guardian/session: Live Alerts + PDF/HTML + Schedule + Meds + Diet"]
+
+    S["Staff Opens Wristband QR"] --> T["/api/shift-tasks (Synced DB CRUD + Sub-Options + Print Handover Tag)"]
 ```
 
 ---
@@ -182,32 +213,35 @@ flowchart TD
 
 | Route | Method(s) | Auth | Purpose |
 |---|---|---|---|
-| `/api/guardians` | `GET, POST, PATCH, DELETE` | Hospital session (`authorizePatient`) | Manage guardian mappings & notification preferences |
-| `/api/medication-schedules` | `GET, POST, PATCH, DELETE` | Hospital session (`authorizePatient`) | Manage patient's daily IST medicine/injection reminder times |
-| `/api/notifications` | `GET` | Hospital session (`authorizePatient`) | View notification delivery log for a patient |
-| `/api/notifications/test` | `GET, POST` | Hospital session | `GET` provider status booleans; `POST` send a test alert to one guardian |
-| `/api/cron/medication-reminders` | `GET, POST` | `Bearer <CRON_SECRET>` or Hospital session (`POST` w/ `patient_id`) | Check active schedules and send deduplicated `dose_due` alerts |
-| `/api/guardian/verify` | `POST` | Public (UHID + Phone or Aadhaar) | Unlock read-only guardian portal data |
-| `/api/guardian/notifications/read` | `POST` | Guardian credentials | Mark one or all notifications as read |
+| `/api/settings/notifications` | `GET, PUT` | Hospital session | Manage enabled channels & event triggers + provider status |
+| `/api/guardians` | `GET, POST, PATCH, DELETE` | Hospital session (`authorizePatient`) | Map, edit (channel/prefs/contact/Aadhaar), or remove guardians |
+| `/api/medication-schedules` | `GET, POST, PATCH, DELETE` | Hospital session (`authorizePatient`) | Manage patient's daily IST dose reminder timings |
+| `/api/notifications` | `GET` | Hospital session (`authorizePatient`) | View notification audit log |
+| `/api/notifications/[id]/pdf` | `GET` | Hospital session (`authorizePatient`) | Download PDF or view HTML (`?format=html`) report |
+| `/api/notifications/test` | `GET, POST` | Hospital session | `GET` provider status flags; `POST` send one-click test alert |
+| `/api/cron/medication-reminders` | `GET, POST` | `Bearer <CRON_SECRET>` or Hospital session | Send deduplicated `dose_due` alerts |
+| `/api/guardian/otp/request` | `POST` | Public | Send 6-digit OTP via Email / SMS / WhatsApp |
+| `/api/guardian/otp/verify` | `POST` | Public | Verify OTP & set 12h signed `httpOnly` cookie |
+| `/api/guardian/session` | `GET` | Guardian OTP cookie | Load alerts, schedules, meds, and diet logs |
+| `/api/guardian/logout` | `POST` | Guardian OTP cookie | Clear guardian session cookie |
+| `/api/guardian/notifications/read` | `POST` | Guardian OTP cookie | Mark notification(s) as read |
+| `/api/guardian/notifications/[id]/pdf` | `GET` | Guardian OTP cookie | Download PDF or view HTML (`?format=html`) report |
+| `/api/shift-tasks` | `GET, POST, PATCH, DELETE` | Hospital session (`authorizePatient`) | Full CRUD, `sync_logs`, and `reset_shift` for nursing handover tasks |
 
 ---
 
-### Additional Setup for This Contribution
+### Setup Order for This Contribution
 
-1. **Run SQL Migrations in Supabase SQL Editor** (after `supabase/schema.sql`):
+1. **Install packages:** `npm install` (installs `nodemailer`, `@types/nodemailer`, and `pdf-lib`).
+2. **Run Supabase SQL Migrations** in order (after `supabase/schema.sql`):
    - `supabase/migrations/003_guardians_and_notifications.sql`
    - `supabase/migrations/004_guardian_email_channel.sql`
-2. **Optional Environment Variables** (`.env.local` — see `.env.example`):
-   - **Auto-Cron Protection:** `CRON_SECRET` — trigger `GET /api/cron/medication-reminders` with `Authorization: Bearer <CRON_SECRET>` every 5–15 minutes from Vercel Cron, GitHub Actions, or cron-job.org.
-   - **Email (pick one):**
-     - *Gmail SMTP (sends to any email):* `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (16-char Google App Password)
-     - *Resend API:* `RESEND_API_KEY`, `EMAIL_FROM`
-   - **WhatsApp (pick one):**
-     - *Meta WhatsApp Cloud API (recommended free tier):* `META_WA_TOKEN`, `META_WA_PHONE_NUMBER_ID`, `META_WA_TEMPLATE_NAME`, `META_WA_TEMPLATE_LANG`
-     - *Twilio WhatsApp Sandbox:* `TWILIO_ACCOUNT_SID` (`AC...`), `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM=whatsapp:+14155238886`, optional `TWILIO_WHATSAPP_CONTENT_SID` (`HX...`)
-   - **SMS (Twilio):** `TWILIO_ACCOUNT_SID` (`AC...`), `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`
-   - **Generic Webhook:** `GUARDIAN_WEBHOOK_URL`, optional `GUARDIAN_WEBHOOK_SECRET`
-3. **Production Verification Notes:**
-   - Restart `npm run dev` whenever `.env.local` changes.
-   - Set `NEXT_PUBLIC_APP_URL` to your deployed URL (or LAN IP) so emailed portal links open on mobile devices.
-   - Note: Free-tier sandboxes (Twilio Sandbox / Meta dev mode) only deliver to pre-joined/allowed test numbers; sending to arbitrary WhatsApp numbers requires Meta Business Verification and an approved Utility message template (no code changes needed — only updating `.env.local`).
+   - `supabase/migrations/005_settings_otp_and_events.sql`
+   - `supabase/migrations/006_shift_handover_tasks.sql`
+3. **Environment Variables** (`.env.local` & Vercel — see cleaned `.env.example`):
+   - **Fast2SMS (SMS & WhatsApp):** `FAST2SMS_API_KEY`, `FAST2SMS_WA_MESSAGE_ID`
+   - **Email (Gmail SMTP):** `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (16-char Google App Password) — *or* `RESEND_API_KEY` + `EMAIL_FROM`
+   - **Cron Protection:** `CRON_SECRET`
+   - **Optional Fallbacks:** `META_WA_TOKEN` + `META_WA_PHONE_NUMBER_ID` + `META_WA_TEMPLATE_NAME`, or `GUARDIAN_WEBHOOK_URL`
+   - **Live URL:** `NEXT_PUBLIC_APP_URL` (auto-detected from live host headers on Vercel/production)
+4. **GitHub Actions Cron (optional):** Add `MEDISHIELD_APP_URL` and `CRON_SECRET` as repository secrets to enable `.github/workflows/medication-reminders.yml`.

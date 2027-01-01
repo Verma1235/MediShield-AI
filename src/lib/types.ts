@@ -128,6 +128,8 @@ export const NOTIFICATION_EVENTS = [
   "dose_given",
   "dose_due",
   "dose_alert",
+  "diet_logged",
+  "report_added",
   "guardian_linked",
 ] as const;
 export type NotificationEventType = (typeof NOTIFICATION_EVENTS)[number];
@@ -136,7 +138,7 @@ export const NOTIFICATION_STATUSES = ["queued", "sent", "failed", "read"] as con
 export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
 
 export const GUARDIAN_COLUMNS =
-  "id, patient_id, full_name, relationship, phone_number, email, aadhaar_last4, notify_on_dose_given, notify_on_dose_due, preferred_channel, is_primary, is_active, created_by_hospital_id, created_at";
+  "id, patient_id, full_name, relationship, phone_number, email, aadhaar_last4, notify_on_dose_given, notify_on_dose_due, notify_on_diet, notify_on_report, preferred_channel, is_primary, is_active, created_by_hospital_id, created_at";
 
 /** Guardian as exposed to the UI. aadhaar_hash never leaves the server. */
 export interface PatientGuardian {
@@ -149,11 +151,46 @@ export interface PatientGuardian {
   aadhaar_last4: string | null;
   notify_on_dose_given: boolean;
   notify_on_dose_due: boolean;
+  notify_on_diet?: boolean;
+  notify_on_report?: boolean;
   preferred_channel: NotificationChannel;
   is_primary: boolean;
   is_active: boolean;
   created_by_hospital_id: string | null;
   created_at: string;
+}
+
+export interface HospitalNotificationSettings {
+  hospital_id: string;
+  enable_in_app: boolean;
+  enable_sms: boolean;
+  enable_whatsapp: boolean;
+  enable_email: boolean;
+  notify_medicine: boolean;
+  notify_diet: boolean;
+  notify_reports: boolean;
+  notify_reminders: boolean;
+  notify_alerts: boolean;
+  default_guardian_channel: NotificationChannel;
+  updated_at?: string;
+}
+
+export interface NotificationDetailItem {
+  label: string;
+  value: string;
+  abnormal?: boolean;
+}
+
+export interface NotificationMetadata {
+  reason?: string;
+  category?: string;
+  recorded_by?: string;
+  ai_alert?: string | null;
+  ai_severity?: Severity;
+  items?: NotificationDetailItem[];
+  notes?: string;
+  portal_url?: string;
+  [key: string]: unknown;
 }
 
 export interface MedicationSchedule {
@@ -188,9 +225,56 @@ export interface GuardianNotification {
   message: string;
   status: NotificationStatus;
   provider_response: string | null;
+  metadata?: NotificationMetadata;
   sent_at: string;
   read_at: string | null;
   /** Optional joined guardian display fields for hospital log view. */
   guardian_name?: string;
   guardian_phone?: string;
+  guardian_email?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Nursing Shift Handover Tasks
+// ---------------------------------------------------------------------------
+
+export const SHIFT_TASK_CATEGORIES = [
+  "medicine",
+  "injection",
+  "diet",
+  "blood_report",
+  "vitals",
+  "other",
+] as const;
+export type ShiftTaskCategory = (typeof SHIFT_TASK_CATEGORIES)[number];
+
+export const SHIFT_LABELS = ["All Shifts", "Morning", "Evening", "Night"] as const;
+export type ShiftLabel = (typeof SHIFT_LABELS)[number];
+
+export interface ShiftSubItem {
+  id: string;
+  label: string;
+  detail?: string;
+  due_time?: string;
+  completed: boolean;
+  completed_at?: string;
+  completed_by?: string;
+}
+
+export interface ShiftHandoverTask {
+  id: string;
+  patient_id: string;
+  hospital_id: string | null;
+  category: ShiftTaskCategory;
+  title: string;
+  shift_label: ShiftLabel;
+  due_time: string | null;
+  notes: string | null;
+  sub_items: ShiftSubItem[];
+  completed: boolean;
+  completed_at: string | null;
+  completed_by: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
 }

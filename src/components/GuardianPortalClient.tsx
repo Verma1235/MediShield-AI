@@ -5,18 +5,24 @@ import {
   Bell,
   BellRing,
   CheckCheck,
+  Download,
+  FileCode2,
+  KeyRound,
   Loader2,
   LockKeyhole,
   LogOut,
+  Mail,
+  MessageSquare,
   Phone,
   Pill,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   ShieldX,
+  Smartphone,
   Syringe,
   TriangleAlert,
   UserRound,
+  Utensils,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { formatTimestamp } from "@/lib/format";
@@ -41,142 +47,185 @@ interface VerifiedPayload {
     full_name: string;
     relationship: string;
     phone_masked: string;
+    email_masked?: string | null;
     aadhaar_last4: string | null;
     preferred_channel: NotificationChannel;
-    notify_on_dose_given: boolean;
-    notify_on_dose_due: boolean;
   };
   unread_count: number;
   notifications: GuardianNotification[];
   schedules: MedicationSchedule[];
   medications: ClinicalRecord[];
-}
-
-interface Credentials {
-  uhid: string;
-  phone_number: string;
-  aadhaar_number: string;
+  diet_logs?: ClinicalRecord[];
 }
 
 const EVENT_STYLE: Record<GuardianNotification["event_type"], { label: string; cls: string }> = {
   dose_given: { label: "Dose Given", cls: "bg-teal-50 text-medteal border-teal-200" },
   dose_due: { label: "Dose Due", cls: "bg-amber-50 text-amber-800 border-amber-200" },
   dose_alert: { label: "Safety Alert", cls: "bg-red-50 text-alert border-red-200" },
+  diet_logged: { label: "Meal / Diet", cls: "bg-emerald-50 text-emerald-800 border-emerald-200" },
+  report_added: { label: "Report", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
   guardian_linked: { label: "Connected", cls: "bg-slate-100 text-slate-700 border-slate-200" },
 };
 
-function formatAadhaarInput(value: string): string {
-  return value
-    .replace(/\D/g, "")
-    .slice(0, 12)
-    .replace(/(\d{4})(?=\d)/g, "$1 ");
-}
-
 export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid?: string }) {
+  const [step, setStep] = useState<"checking" | "request" | "verify" | "unlocked">("checking");
   const [uhid, setUhid] = useState(initialUhid);
   const [phone, setPhone] = useState("");
-  const [aadhaar, setAadhaar] = useState("");
+  const [email, setEmail] = useState("");
+  const [otpChannel, setOtpChannel] = useState<"email" | "sms" | "whatsapp">("email");
+  const [otp, setOtp] = useState("");
+  const [sentDestination, setSentDestination] = useState("");
+
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [data, setData] = useState<VerifiedPayload | null>(null);
-  const [creds, setCreds] = useState<Credentials | null>(null);
 
-  const verify = useCallback(async (nextCreds: Credentials, isRefresh = false) => {
+  const loadSession = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setBusy(true);
-    setError(null);
-
     try {
-      const res = await fetch("/api/guardian/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          uhid: nextCreds.uhid.trim(),
-          phone_number: nextCreds.phone_number.trim() || undefined,
-          aadhaar_number: nextCreds.aadhaar_number.replace(/\D/g, "") || undefined,
-        }),
-      });
-      const payload = await res.json();
-      if (!res.ok) throw new Error(payload.error ?? "Verification failed.");
-
-      setData(payload as VerifiedPayload);
-      setCreds(nextCreds);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Verification failed.");
+      const res = await fetch("/api/guardian/session", { cache: "no-store" });
+      if (!res.ok) {
+        if (!isRefresh) setStep("request");
+        return false;
+      }
+      const payload = (await res.json()) as VerifiedPayload;
+      setData(payload);
+      setStep("unlocked");
+      return true;
+    } catch {
+      if (!isRefresh) setStep("request");
+      return false;
     } finally {
-      setBusy(false);
-      setRefreshing(false);
+      if (isRefresh) setRefreshing(false);
     }
   }, []);
 
-  // Keep Guardian Portal notification bar fresh automatically while open.
-  const isUnlocked = data !== null;
+  // Restore active OTP session cookie on load
   useEffect(() => {
-    if (!creds || !isUnlocked) return;
+    void loadSession(false);
+  }, [loadSession]);
+
+  // Auto-refresh notification bar every 20s while unlocked
+  useEffect(() => {
+    if (step !== "unlocked") return;
     const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void verify(creds, true);
-      }
+      if (document.visibilityState === "visible") void loadSession(true);
     }, 20000);
     const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void verify(creds, true);
-      }
+      if (document.visibilityState === "visible") void loadSession(true);
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [creds, isUnlocked, verify]);
+  }, [step, loadSession]);
 
-  function handleSubmit(e: FormEvent) {
+  async function handleRequestOtp(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    if (!phone.trim() && !aadhaar.replace(/\D/g, "")) {
-      setError("Enter your registered contact number or optional linked Aadhaar number.");
+    setError(null);
+    setInfo(null);
+
+    if (!phone.trim() && !email.trim()) {
+      setError("Enter your registered phone number or email address.");
       return;
     }
-    void verify({ uhid, phone_number: phone, aadhaar_number: aadhaar });
+
+    setBusy(true);
+    try {
+      const res = await fetch("/api/guardian/otp/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uhid: uhid.trim(),
+          phone_number: phone.trim() || undefined,
+          email: email.trim() || undefined,
+          otp_channel: otpChannel,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error ?? "Could not send OTP.");
+
+      setSentDestination(String(payload.destination ?? ""));
+      setInfo(String(payload.message ?? "OTP sent."));
+      setStep("verify");
+      setOtp("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send OTP.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifyOtp(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/guardian/otp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uhid: uhid.trim(),
+          phone_number: phone.trim() || undefined,
+          email: email.trim() || undefined,
+          otp: otp.replace(/\D/g, ""),
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error ?? "Invalid OTP.");
+
+      await loadSession(false);
+      setInfo(null);
+      setOtp("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "OTP verification failed.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function markRead(notificationId?: string) {
-    if (!creds || !data) return;
     try {
       const res = await fetch("/api/guardian/notifications/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          uhid: creds.uhid,
-          phone_number: creds.phone_number || undefined,
-          aadhaar_number: creds.aadhaar_number.replace(/\D/g, "") || undefined,
-          ...(notificationId ? { notification_id: notificationId } : {}),
-        }),
+        body: JSON.stringify(notificationId ? { notification_id: notificationId } : {}),
       });
-      if (!res.ok) return;
-      await verify(creds, true);
-    } catch {
-      // silent retry on next refresh
-    }
+      if (res.ok) await loadSession(true);
+    } catch {}
   }
 
-  function signOutView() {
+  async function logout() {
+    await fetch("/api/guardian/logout", { method: "POST" }).catch(() => {});
     setData(null);
-    setCreds(null);
     setPhone("");
-    setAadhaar("");
+    setEmail("");
+    setOtp("");
     setError(null);
+    setInfo(null);
+    setStep("request");
   }
 
-  // Unlocked Guardian View
-  if (data) {
-    const hasAllergies =
-      !!data.patient.allergies && !/^none/i.test(data.patient.allergies.trim());
+  if (step === "checking") {
+    return (
+      <main className="mx-auto max-w-md px-4 py-16 text-center text-sm text-slate-500">
+        <Loader2 className="mx-auto h-6 w-6 animate-spin text-medteal" />
+        <p className="mt-2">Checking guardian session…</p>
+      </main>
+    );
+  }
+
+  // Unlocked Guardian Dashboard
+  if (step === "unlocked" && data) {
+    const hasAllergies = !!data.patient.allergies && !/^none/i.test(data.patient.allergies.trim());
 
     return (
       <main className="mx-auto max-w-4xl px-4 py-6 sm:px-6 space-y-6">
-        {/* Patient & Guardian Header */}
         <section className="card p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0">
@@ -185,7 +234,7 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
               </div>
               <div className="min-w-0">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-medteal">
-                  Guardian View · Read-Only
+                  Guardian View · OTP Verified Session
                 </p>
                 <h1 className="truncate text-2xl font-bold text-navy">{data.patient.full_name}</h1>
                 <p className="text-sm text-slate-600">
@@ -194,7 +243,8 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
                   {data.patient.gender ? ` · ${data.patient.gender}` : ""}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Logged in as <strong className="text-slate-700">{data.guardian.full_name}</strong> ({data.guardian.relationship}) · {data.guardian.phone_masked}
+                  Signed in as <strong className="text-slate-700">{data.guardian.full_name}</strong> ({data.guardian.relationship}) · {data.guardian.phone_masked}
+                  {data.guardian.email_masked ? ` · ${data.guardian.email_masked}` : ""}
                 </p>
                 {hasAllergies && (
                   <p className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">
@@ -206,22 +256,13 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => creds && void verify(creds, true)}
-                disabled={refreshing}
-                className="btn btn-outline py-1.5 px-3 text-xs"
-              >
+              <button type="button" onClick={() => void loadSession(true)} disabled={refreshing} className="btn btn-outline py-1.5 px-3 text-xs">
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
                 Refresh
               </button>
-              <button
-                type="button"
-                onClick={signOutView}
-                className="btn btn-outline py-1.5 px-3 text-xs text-slate-600"
-              >
+              <button type="button" onClick={() => void logout()} className="btn btn-outline py-1.5 px-3 text-xs text-slate-600">
                 <LogOut className="h-3.5 w-3.5" />
-                Exit
+                Sign Out
               </button>
             </div>
           </div>
@@ -232,7 +273,7 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
             <h2 className="flex items-center gap-2 text-base font-semibold text-navy">
               <BellRing className="h-4 w-4 text-medteal" />
-              Medication Alerts &amp; Notifications
+              Notifications &amp; Reports
               {data.unread_count > 0 && (
                 <span className="rounded-full bg-alert px-2 py-0.5 text-[11px] font-bold text-white">
                   {data.unread_count} new
@@ -240,11 +281,7 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
               )}
             </h2>
             {data.unread_count > 0 && (
-              <button
-                type="button"
-                onClick={() => void markRead()}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-medteal hover:underline"
-              >
+              <button type="button" onClick={() => void markRead()} className="inline-flex items-center gap-1 text-xs font-semibold text-medteal hover:underline">
                 <CheckCheck className="h-3.5 w-3.5" />
                 Mark all read
               </button>
@@ -254,13 +291,14 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
           <div className="p-4">
             {data.notifications.length === 0 ? (
               <p className="py-8 text-center text-sm text-slate-500">
-                No notifications yet. You will see alerts here whenever a medicine is given or due.
+                No notifications yet. You will see alerts here whenever medicine, diet, or reports are logged.
               </p>
             ) : (
               <ul className="space-y-2.5">
                 {data.notifications.map((n) => {
                   const badge = EVENT_STYLE[n.event_type] ?? EVENT_STYLE.guardian_linked;
                   const isUnread = n.status !== "read";
+                  const pdfUrl = `/api/guardian/notifications/${encodeURIComponent(n.id)}/pdf`;
                   return (
                     <li
                       key={n.id}
@@ -277,25 +315,40 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
                           <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${badge.cls}`}>
                             {badge.label}
                           </span>
-                          {isUnread && (
-                            <span className="h-2 w-2 rounded-full bg-medteal" title="Unread" />
-                          )}
+                          {isUnread && <span className="h-2 w-2 rounded-full bg-medteal" />}
                           <h3 className="text-sm font-semibold text-navy">{n.title}</h3>
                         </div>
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {formatTimestamp(n.sent_at)}
-                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">{formatTimestamp(n.sent_at)}</span>
                       </div>
-                      <p className="mt-1.5 text-sm text-slate-700 leading-relaxed">{n.message}</p>
-                      {isUnread && (
-                        <button
-                          type="button"
-                          onClick={() => void markRead(n.id)}
-                          className="mt-2 text-xs font-semibold text-medteal hover:underline"
-                        >
-                          Mark as read
-                        </button>
+                      {n.metadata?.reason && (
+                        <p className="mt-1 text-xs font-medium text-medteal">Reason: {n.metadata.reason}</p>
                       )}
+                      <p className="mt-1 text-sm text-slate-700 leading-relaxed">{n.message}</p>
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        {isUnread ? (
+                          <button type="button" onClick={() => void markRead(n.id)} className="text-xs font-semibold text-medteal hover:underline">
+                            Mark as read
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Read</span>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <a
+                            href={`${pdfUrl}?format=html`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:border-medteal hover:text-medteal"
+                          >
+                            <FileCode2 className="h-3.5 w-3.5" /> View HTML
+                          </a>
+                          <a
+                            href={pdfUrl}
+                            className="inline-flex items-center gap-1 rounded border border-teal-300 bg-teal-50 px-2 py-1 text-xs font-semibold text-medteal hover:bg-teal-100"
+                          >
+                            <Download className="h-3.5 w-3.5" /> Download PDF
+                          </a>
+                        </div>
+                      </div>
                     </li>
                   );
                 })}
@@ -314,37 +367,22 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
           </div>
           <div className="p-4">
             {data.schedules.length === 0 ? (
-              <p className="py-6 text-center text-sm text-slate-500">
-                No active medication schedules set by the hospital.
-              </p>
+              <p className="py-6 text-center text-sm text-slate-500">No active schedules.</p>
             ) : (
               <ul className="grid gap-3 sm:grid-cols-2">
                 {data.schedules.map((s) => (
                   <li key={s.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
                     <div className="flex items-center gap-1.5">
-                      {s.category === "injection" ? (
-                        <Syringe className="h-4 w-4 text-medteal shrink-0" />
-                      ) : (
-                        <Pill className="h-4 w-4 text-medteal shrink-0" />
-                      )}
+                      {s.category === "injection" ? <Syringe className="h-4 w-4 text-medteal" /> : <Pill className="h-4 w-4 text-medteal" />}
                       <span className="font-semibold text-sm text-navy">{s.medication_name}</span>
                     </div>
-                    {(s.dosage || s.route || s.frequency_label) && (
-                      <p className="mt-1 text-xs text-slate-600">
-                        {[s.dosage, s.route, s.frequency_label].filter(Boolean).join(" · ")}
-                      </p>
-                    )}
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {s.reminder_times.map((t) => (
-                        <span
-                          key={t}
-                          className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-amber-800"
-                        >
+                        <span key={t} className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-amber-800">
                           {t} IST
                         </span>
                       ))}
                     </div>
-                    {s.notes && <p className="mt-1.5 text-xs text-slate-600">{s.notes}</p>}
                   </li>
                 ))}
               </ul>
@@ -352,139 +390,239 @@ export default function GuardianPortalClient({ initialUhid = "" }: { initialUhid
           </div>
         </section>
 
-        {/* Recent Administered Medicines */}
-        <section className="card">
-          <div className="border-b border-slate-200 px-5 py-3.5">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-navy">
-              <Bell className="h-4 w-4 text-medteal" />
-              Recent Medicines &amp; Injections Given
-            </h2>
-          </div>
-          <div className="p-4">
-            {data.medications.length === 0 ? (
-              <p className="py-6 text-center text-sm text-slate-500">
-                No medicines or injections recorded yet.
-              </p>
-            ) : (
-              <ul className="divide-y divide-slate-100">
-                {data.medications.map((m) => (
-                  <li key={m.id} className="flex flex-wrap items-start justify-between gap-2 py-3 text-sm">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      {m.category === "injection" ? (
-                        <Syringe className="mt-0.5 h-4 w-4 shrink-0 text-medteal" />
-                      ) : (
-                        <Pill className="mt-0.5 h-4 w-4 shrink-0 text-medteal" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-semibold text-navy">{m.title}</p>
-                        <p className="text-xs text-slate-500">
-                          Logged by {m.recorded_by || "Ward Staff"}
+        {/* Recent Medicines & Diet Logs */}
+        <div className="grid gap-6 md:grid-cols-2">
+          <section className="card">
+            <div className="border-b border-slate-200 px-5 py-3.5">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-navy">
+                <Bell className="h-4 w-4 text-medteal" />
+                Recent Medicines
+              </h2>
+            </div>
+            <div className="p-4">
+              {data.medications.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-500">No medicines logged yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {data.medications.slice(0, 12).map((m) => (
+                    <li key={m.id} className="py-2.5 text-sm">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-semibold text-navy">{m.title}</span>
+                        <span className="font-mono text-[11px] text-slate-500 shrink-0">{formatTimestamp(m.created_at)}</span>
+                      </div>
+                      {m.ai_severity && m.ai_severity !== "none" && m.ai_alert && (
+                        <p className="mt-1 inline-flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-xs text-alert">
+                          <ShieldAlert className="h-3 w-3 shrink-0" /> {m.ai_alert}
                         </p>
-                        {m.ai_severity && m.ai_severity !== "none" && m.ai_alert && (
-                          <p className="mt-1 inline-flex items-center gap-1 rounded bg-red-50 px-2 py-0.5 text-xs font-medium text-alert">
-                            <ShieldAlert className="h-3 w-3 shrink-0" />
-                            {m.ai_alert}
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="border-b border-slate-200 px-5 py-3.5">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-navy">
+                <Utensils className="h-4 w-4 text-medteal" />
+                Recent Meals &amp; Diet
+              </h2>
+            </div>
+            <div className="p-4">
+              {!data.diet_logs || data.diet_logs.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-500">No meals logged yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {data.diet_logs.slice(0, 12).map((d) => {
+                    const st = (d.details?.structured as Record<string, unknown>) || d.details || {};
+                    const items = typeof st.items === "string" ? st.items : "";
+                    const intake = typeof st.intake === "string" ? st.intake : "";
+                    return (
+                      <li key={d.id} className="py-2.5 text-sm">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-navy">{d.title}</span>
+                          <span className="font-mono text-[11px] text-slate-500 shrink-0">{formatTimestamp(d.created_at)}</span>
+                        </div>
+                        {(items || intake) && (
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {[items, intake ? `Intake: ${intake}` : ""].filter(Boolean).join(" · ")}
                           </p>
                         )}
-                      </div>
-                    </div>
-                    <span className="font-mono text-xs font-semibold text-slate-600 shrink-0">
-                      {formatTimestamp(m.created_at)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </section>
+        </div>
       </main>
     );
   }
 
-  // Verification Gate
+  // OTP Step 1 & Step 2 Verification Gate
   return (
     <main className="mx-auto max-w-md px-4 py-12">
       <div className="card p-6">
         <div className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-50 text-medteal">
-          <LockKeyhole className="h-6 w-6" />
+          {step === "verify" ? <KeyRound className="h-6 w-6" /> : <LockKeyhole className="h-6 w-6" />}
         </div>
-        <h1 className="mt-4 text-xl font-bold text-navy">Guardian Notification Portal</h1>
+        <h1 className="mt-4 text-xl font-bold text-navy">Guardian Portal — OTP Login</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Enter the patient&apos;s UHID and your registered contact number (or optional linked Aadhaar)
-          to view medicine alerts and upcoming dose timings.
+          {step === "verify"
+            ? `Enter the 6-digit OTP sent to ${sentDestination || "your registered contact"}.`
+            : "Verify with a one-time password (OTP) sent via Email, SMS, or WhatsApp."}
         </p>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
-          <div>
-            <label className="label" htmlFor="gp-uhid">Patient UHID *</label>
-            <input
-              id="gp-uhid"
-              className="input font-mono uppercase tracking-wider"
-              placeholder="MS-2026-1042"
-              value={uhid}
-              onChange={(e) => {
-                setUhid(e.target.value.toUpperCase());
+        {step === "request" ? (
+          <form onSubmit={handleRequestOtp} className="mt-5 space-y-3.5">
+            <div>
+              <label className="label" htmlFor="gp-uhid">Patient UHID *</label>
+              <input
+                id="gp-uhid"
+                className="input font-mono uppercase tracking-wider"
+                placeholder="MS-2026-1042"
+                value={uhid}
+                onChange={(e) => {
+                  setUhid(e.target.value.toUpperCase());
+                  setError(null);
+                }}
+                required
+              />
+            </div>
+
+            <div>
+              <label className="label flex items-center gap-1" htmlFor="gp-phone">
+                <Phone className="h-3 w-3 text-medteal" /> Registered Contact Number
+              </label>
+              <input
+                id="gp-phone"
+                className="input font-mono"
+                inputMode="tel"
+                placeholder="9876543210"
+                value={phone}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  setError(null);
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="label flex items-center gap-1" htmlFor="gp-email">
+                <Mail className="h-3 w-3 text-medteal" /> Or Registered Email Address
+              </label>
+              <input
+                id="gp-email"
+                type="email"
+                className="input"
+                placeholder="guardian@gmail.com"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setError(null);
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="label">Send 6-Digit OTP Via</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: "email", label: "Email", icon: Mail },
+                    { id: "sms", label: "SMS", icon: Smartphone },
+                    { id: "whatsapp", label: "WhatsApp", icon: MessageSquare },
+                  ] as const
+                ).map((ch) => {
+                  const Icon = ch.icon;
+                  const active = otpChannel === ch.id;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => setOtpChannel(ch.id)}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition ${
+                        active
+                          ? "border-medteal bg-teal-50 text-medteal"
+                          : "border-slate-300 bg-white text-slate-600 hover:border-slate-400"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {ch.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {error && (
+              <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-900">
+                <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-alert" />
+                {error}
+              </p>
+            )}
+
+            <button type="submit" className="btn btn-primary w-full py-2.5" disabled={busy}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              Send 6-Digit OTP
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleVerifyOtp} className="mt-5 space-y-3.5">
+            {info && (
+              <p className="rounded-lg border border-teal-200 bg-teal-50 p-3 text-xs font-medium text-teal-900">
+                {info}
+              </p>
+            )}
+
+            <div>
+              <label className="label" htmlFor="gp-otp">6-Digit OTP Code *</label>
+              <input
+                id="gp-otp"
+                className="input py-3 text-center font-mono text-2xl tracking-[0.4em]"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="000000"
+                maxLength={6}
+                value={otp}
+                onChange={(e) => {
+                  setOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
+                  setError(null);
+                }}
+                autoFocus
+                required
+              />
+            </div>
+
+            {error && (
+              <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-900">
+                <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-alert" />
+                {error}
+              </p>
+            )}
+
+            <button type="submit" className="btn btn-primary w-full py-2.5" disabled={busy || otp.length !== 6}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              Verify OTP &amp; Open Dashboard
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStep("request");
                 setError(null);
               }}
-              required
-            />
-          </div>
-
-          <div>
-            <label className="label flex items-center gap-1" htmlFor="gp-phone">
-              <Phone className="h-3 w-3 text-medteal" />
-              Registered Contact Number
-            </label>
-            <input
-              id="gp-phone"
-              className="input font-mono"
-              inputMode="tel"
-              placeholder="9876543210"
-              value={phone}
-              onChange={(e) => {
-                setPhone(e.target.value);
-                setError(null);
-              }}
-            />
-          </div>
-
-          <div>
-            <label className="label flex items-center gap-1" htmlFor="gp-aadhaar">
-              <ShieldCheck className="h-3 w-3 text-medteal" />
-              Or Linked Aadhaar Number (Optional)
-            </label>
-            <input
-              id="gp-aadhaar"
-              className="input font-mono tracking-wider"
-              inputMode="numeric"
-              autoComplete="off"
-              placeholder="1234 5678 9012"
-              value={aadhaar}
-              onChange={(e) => {
-                setAadhaar(formatAadhaarInput(e.target.value));
-                setError(null);
-              }}
-            />
-          </div>
-
-          {error && (
-            <p
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-900"
+              className="btn btn-outline w-full py-2 text-xs"
             >
-              <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-alert" />
-              {error}
-            </p>
-          )}
-
-          <button type="submit" className="btn btn-primary w-full py-2.5" disabled={busy}>
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            Verify &amp; View Notifications
-          </button>
-        </form>
+              Change Details / Resend OTP
+            </button>
+          </form>
+        )}
       </div>
       <p className="mt-4 text-center text-xs text-slate-500">
-        No patient data is shown until your guardian mapping is verified.
+        Phone number alone cannot open patient data. A verified 6-digit OTP is required.
       </p>
     </main>
   );

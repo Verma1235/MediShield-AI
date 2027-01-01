@@ -65,6 +65,7 @@ export const POST = route(async (request) => {
     patient: auth.patient,
     channel,
     baseUrl: getAppBaseUrl(request),
+    hospitalId: auth.session.hospital.id,
   });
 
   return NextResponse.json(outcome, {

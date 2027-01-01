@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, LogOut, ShieldCheck } from "lucide-react";
+import { Building2, LogOut, Settings2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -40,6 +40,14 @@ export default function Navbar({ hospitalName, city }: NavbarProps) {
                 {city ? `, ${city}` : ""}
               </span>
             </span>
+            <Link
+              href="/dashboard/settings"
+              className="flex items-center gap-1.5 rounded-md px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white shrink-0"
+              title="Notification & Service Settings"
+            >
+              <Settings2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <span className="hidden sm:inline">Settings</span>
+            </Link>
             <button
               type="button"
               onClick={signOut}
